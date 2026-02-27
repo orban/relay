@@ -1,0 +1,124 @@
+"""Shared utility: ensures .agent-workspace/ exists in the given project root.
+
+Every hook script imports this and calls ensure_workspace(cwd) to get the
+workspace path. The directory structure is created on first use.
+"""
+
+import json
+from datetime import datetime
+from pathlib import Path
+
+WORKSPACE_DIR = ".agent-workspace"
+
+INITIAL_STATE = {
+    "version": "1.0.0",
+    "last_updated": None,
+    "last_pack_turn": None,
+    "workspace": {
+        "objective": None,
+        "hypothesis": None,
+        "open_questions": [],
+        "next_actions": [],
+        "status": "idle",
+    },
+    "working_set": [],
+    "artifacts": {},
+    "compaction_count": 0,
+    "turn_count": 0,
+}
+
+EXEC_PACKET_TEMPLATE = """\
+# Execution Packet
+
+> Structured state that survives compaction. Read this after every context reload.
+
+## Current Objective
+
+_Not set._
+
+## Active Hypothesis
+
+_None._
+
+## Open Questions
+
+_None._
+
+## Next Actions
+
+_None._
+
+## Working Set
+
+| ID | Kind | Path | Tags |
+|----|------|------|------|
+
+## Recent Decisions
+
+_None yet._
+
+---
+
+_Auto-updated by workspace hooks. Last pack: never._
+"""
+
+INDEX_TEMPLATE = """\
+# Artifact Index
+
+> Master registry of all artifacts produced during this session.
+
+| ID | Kind | Path | Tags | Parent | Created |
+|----|------|------|------|--------|---------|
+
+---
+
+_Auto-updated by workspace hooks._
+"""
+
+TASKLOG_TEMPLATE = """\
+# Task Log
+
+> Append-only log of completed actions per turn.
+
+---
+"""
+
+
+def ensure_workspace(cwd: str) -> Path:
+    """Create .agent-workspace/ in cwd if it doesn't exist. Returns the path."""
+    ws = Path(cwd) / WORKSPACE_DIR
+    if ws.exists():
+        return ws
+
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / "artifacts").mkdir(exist_ok=True)
+    (ws / "summaries").mkdir(exist_ok=True)
+    (ws / "derived").mkdir(exist_ok=True)
+
+    # Write initial files
+    (ws / "STATE.json").write_text(json.dumps(INITIAL_STATE, indent=2) + "\n")
+    (ws / "EXEC_PACKET.md").write_text(EXEC_PACKET_TEMPLATE)
+    (ws / "INDEX.md").write_text(INDEX_TEMPLATE)
+    (ws / "TASKLOG.md").write_text(TASKLOG_TEMPLATE)
+
+    return ws
+
+
+def load_state(ws: Path) -> dict:
+    state_file = ws / "STATE.json"
+    if state_file.exists():
+        return json.loads(state_file.read_text())
+    return dict(INITIAL_STATE)
+
+
+def save_state(ws: Path, state: dict):
+    state["last_updated"] = datetime.now().isoformat()
+    (ws / "STATE.json").write_text(json.dumps(state, indent=2) + "\n")
+
+
+def read_hook_stdin() -> dict:
+    """Read the JSON blob that Claude Code pipes to every hook on stdin."""
+    try:
+        return json.load(__import__("sys").stdin)
+    except (json.JSONDecodeError, EOFError):
+        return {}

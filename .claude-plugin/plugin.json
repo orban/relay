@@ -1,0 +1,7 @@
+{
+  "name": "relay",
+  "version": "1.0.0",
+  "description": "Persists structured agent state across compaction events",
+  "author": { "name": "ryo" },
+  "keywords": ["workspace", "compaction", "state", "recovery"]
+}
