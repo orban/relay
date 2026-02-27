@@ -15,7 +15,20 @@ from pathlib import Path
 # Add parent to path so we can import the shared module
 sys.path.insert(0, str(Path(__file__).parent))
 from init_workspace import ensure_workspace, load_state, save_state, read_hook_stdin
-from entire_bridge import detect_entire, create_checkpoint, write_relay_context
+
+try:
+    from entire_bridge import detect_entire, create_checkpoint, write_relay_context
+except ImportError:
+    from pathlib import Path as _Path
+
+    def detect_entire(cwd: str) -> bool:  # noqa: ARG001
+        return False
+
+    def create_checkpoint(cwd: str, ws: _Path, reason: str) -> None:  # noqa: ARG001
+        pass
+
+    def write_relay_context(cwd: str, session_id: str, state: dict) -> None:  # noqa: ARG001
+        pass
 
 
 def build_reload_snippet(state: dict) -> str:

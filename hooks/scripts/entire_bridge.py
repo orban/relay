@@ -17,6 +17,7 @@ WORKSPACE_FILES = [
     "TASKLOG.md",
     "INDEX.md",
     "derived/RELOAD.md",
+    "summaries/",
 ]
 
 

@@ -20,7 +20,7 @@ The current setup works but is fragile:
 
 ## Proposed solution
 
-A self-contained plugin at `~/.claude/plugins/local/relay/` that:
+A self-contained plugin at `~/dev/scratch/relay/` that:
 1. Registers all hooks via `hooks/hooks.json` (no settings.json edits)
 2. Exposes `/relay` command for status/reset/pack operations
 3. Includes a skill that auto-injects recovery instructions (replaces CLAUDE.md section)

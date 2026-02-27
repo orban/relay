@@ -85,12 +85,14 @@ if "Stop" in hooks:
 
 # Remove SubagentStop entirely (only had workspace pack.py)
 if "SubagentStop" in hooks:
+    before = len(hooks["SubagentStop"])
     hooks["SubagentStop"] = [
         entry for entry in hooks["SubagentStop"]
         if not any("hooks/workspace/" in h.get("command", "") for h in entry.get("hooks", []))
     ]
     if not hooks["SubagentStop"]:
         del hooks["SubagentStop"]
+    if len(hooks.get("SubagentStop", [])) != before:
         changed = True
 
 if changed:

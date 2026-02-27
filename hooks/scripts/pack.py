@@ -14,7 +14,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from init_workspace import ensure_workspace, load_state, save_state, read_hook_stdin
-from entire_bridge import detect_entire, write_relay_context
+
+try:
+    from entire_bridge import detect_entire, write_relay_context
+except ImportError:
+
+    def detect_entire(cwd: str) -> bool:  # noqa: ARG001
+        return False
+
+    def write_relay_context(cwd: str, session_id: str, state: dict) -> None:  # noqa: ARG001
+        pass
 
 
 def rebuild_index(ws: Path, state: dict):
