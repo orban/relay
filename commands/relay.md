@@ -1,7 +1,7 @@
 ---
 name: relay
 description: View and manage the relay workspace state (.agent-workspace/)
-argument-hint: "[status|reset|pack]"
+argument-hint: "[status|reset|pack|forget|objective]"
 ---
 
 # /relay — Workspace state manager
@@ -39,3 +39,29 @@ Manually trigger a pack cycle. Read `.agent-workspace/STATE.json`, then:
 Do this by running: `python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pack.py` with appropriate JSON on stdin. Or just do it directly by reading and writing the files yourself — the format is straightforward markdown.
 
 After packing, show: "Packed. Turn [N], [X] artifacts, [Y] in working set."
+
+## /relay forget <path-or-id>
+
+Remove an artifact from the working set (and optionally from the registry).
+
+1. Read `.agent-workspace/STATE.json`
+2. Find the artifact by file path or artifact ID (e.g. `a_82074b38`)
+3. Remove it from `working_set`
+4. Remove it from `artifacts`
+5. Save state
+
+Show: "Forgot [path]. [X] artifacts remain, [Y] in working set."
+
+If the path/ID isn't found, say: "No artifact found matching '[input]'."
+
+## /relay objective <text>
+
+Set or update the workspace objective.
+
+1. Read `.agent-workspace/STATE.json`
+2. Set `workspace.objective` to the provided text
+3. Save state
+
+Show: 'Objective set: "[text]"'
+
+If no text is provided, show the current objective (or "Not set").

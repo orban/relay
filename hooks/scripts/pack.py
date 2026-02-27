@@ -110,8 +110,29 @@ def rebuild_exec_packet(ws: Path, state: dict):
     (ws / "EXEC_PACKET.md").write_text("\n".join(lines))
 
 
+MAX_TASKLOG_TURNS = 50
+
+
+def cleanup_stale_artifacts(cwd: str, state: dict):
+    """Remove artifacts whose files no longer exist on disk."""
+    artifacts = state.get("artifacts", {})
+    working = state.get("working_set", [])
+    stale = []
+    for aid, art in artifacts.items():
+        path = art.get("path", "")
+        if not path:
+            continue
+        full = Path(cwd) / path if not Path(path).is_absolute() else Path(path)
+        if not full.exists():
+            stale.append(aid)
+    for aid in stale:
+        del artifacts[aid]
+        if aid in working:
+            working.remove(aid)
+
+
 def append_tasklog(ws: Path, state: dict, hook_data: dict):
-    """Append a turn summary to TASKLOG.md."""
+    """Append a turn summary to TASKLOG.md, pruning old entries beyond the cap."""
     turn = state.get("turn_count", 0) + 1
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     wk = state.get("workspace", {})
@@ -145,6 +166,21 @@ def append_tasklog(ws: Path, state: dict, hook_data: dict):
     with open(tasklog, "a") as f:
         f.write("\n".join(entry))
 
+    # Prune to last MAX_TASKLOG_TURNS entries
+    prune_tasklog(tasklog)
+
+
+def prune_tasklog(tasklog: Path):
+    """Keep only the header and last MAX_TASKLOG_TURNS turn entries."""
+    content = tasklog.read_text()
+    parts = content.split("\n## Turn ")
+    header = parts[0]
+    entries = parts[1:]
+    if len(entries) <= MAX_TASKLOG_TURNS:
+        return
+    kept = entries[-MAX_TASKLOG_TURNS:]
+    tasklog.write_text(header + "\n## Turn ".join([""] + kept))
+
 
 def main():
     hook_data = read_hook_stdin()
@@ -162,6 +198,14 @@ def main():
     try:
         ws = ensure_workspace(cwd)
         state = load_state(ws)
+
+        # Skip if nothing changed since last pack
+        if state.get("last_updated") and state.get("last_pack_turn"):
+            if state["last_updated"] <= state["last_pack_turn"]:
+                sys.exit(0)
+
+        # Remove artifacts whose files no longer exist
+        cleanup_stale_artifacts(cwd, state)
 
         rebuild_index(ws, state)
         rebuild_exec_packet(ws, state)

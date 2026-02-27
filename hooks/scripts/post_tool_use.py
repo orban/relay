@@ -128,10 +128,12 @@ def main():
                 "version": 1,
             }
 
-        # Add to working set if not already present
+        # Add to working set if not already present, cap at 10
         working = state.setdefault("working_set", [])
         if aid not in working:
             working.append(aid)
+        if len(working) > 10:
+            state["working_set"] = working[-10:]
 
         save_state(ws, state)
     except Exception:
