@@ -9,6 +9,8 @@ set -euo pipefail
 SETTINGS="$HOME/.claude/settings.json"
 CLAUDE_MD="$HOME/.claude/CLAUDE.md"
 HOOKS_DIR="$HOME/.claude/hooks/workspace"
+CACHE_LINK="$HOME/.claude/plugins/cache/ryo-marketplace/relay/1.0.0"
+PLUGIN_SOURCE="$(cd "$(dirname "$0")/.." && pwd)"
 
 echo "relay migration: removing old manual workspace setup"
 echo "===================================================="
@@ -153,7 +155,32 @@ else
     echo "  CLAUDE.md: not found at $CLAUDE_MD"
 fi
 
-# --- 3. Remove old hook scripts ---
+# --- 3. Symlink plugin cache to source directory ---
+#
+# Claude Code resolves CLAUDE_PLUGIN_ROOT from the cache path, not installPath.
+# This symlink makes the cache path resolve to the source directory so hooks,
+# commands, and skills load directly from the working copy.
+
+if [ -L "$CACHE_LINK" ]; then
+    existing="$(readlink "$CACHE_LINK")"
+    if [ "$existing" = "$PLUGIN_SOURCE" ]; then
+        echo "  cache symlink: already points to $PLUGIN_SOURCE"
+    else
+        rm "$CACHE_LINK"
+        ln -s "$PLUGIN_SOURCE" "$CACHE_LINK"
+        echo "  cache symlink: updated to $PLUGIN_SOURCE (was $existing)"
+    fi
+elif [ -d "$CACHE_LINK" ]; then
+    rm -r "$CACHE_LINK"
+    ln -s "$PLUGIN_SOURCE" "$CACHE_LINK"
+    echo "  cache symlink: replaced stale cache with link to $PLUGIN_SOURCE"
+else
+    mkdir -p "$(dirname "$CACHE_LINK")"
+    ln -s "$PLUGIN_SOURCE" "$CACHE_LINK"
+    echo "  cache symlink: created -> $PLUGIN_SOURCE"
+fi
+
+# --- 4. Remove old hook scripts ---
 
 if [ -d "$HOOKS_DIR" ]; then
     rm -r "$HOOKS_DIR"
@@ -164,6 +191,8 @@ fi
 
 echo ""
 echo "Migration complete. The relay plugin now owns all workspace hooks."
+echo "  Plugin source: $PLUGIN_SOURCE"
+echo "  Cache symlink: $CACHE_LINK -> $PLUGIN_SOURCE"
 echo ""
 echo "What was preserved:"
 echo "  - dcg PreToolUse Bash guard"
