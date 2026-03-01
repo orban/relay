@@ -21,6 +21,7 @@ from pack import (
     STALENESS_LOUD,
     STALENESS_MILD,
     append_tasklog,
+    build_sync_reminder,
     cleanup_stale_artifacts,
     prune_tasklog,
     rebuild_exec_packet,
@@ -345,3 +346,40 @@ class TestWorkspaceIO:
         reloaded = load_state(workspace)
         assert reloaded["workspace"]["objective"] == "test roundtrip"
         assert reloaded["turn_count"] == 42
+
+
+# ── build_sync_reminder ──────────────────────────────────
+
+
+class TestBuildSyncReminder:
+    def test_no_reminder_when_fresh(self, state):
+        state["turn_count"] = 3
+        state["semantic_turn"] = 2
+        result = build_sync_reminder(state)
+        assert result is None
+
+    def test_no_reminder_below_interval(self, state):
+        state["turn_count"] = 7
+        state["semantic_turn"] = 1
+        result = build_sync_reminder(state)
+        assert result is None
+
+    def test_reminder_at_interval(self, state):
+        state["turn_count"] = 8
+        state["semantic_turn"] = 0
+        result = build_sync_reminder(state)
+        assert result is not None
+        assert "8 turns stale" in result
+        assert "/relay sync" in result
+
+    def test_reminder_at_multiple_of_interval(self, state):
+        state["turn_count"] = 16
+        state["semantic_turn"] = 0
+        result = build_sync_reminder(state)
+        assert result is not None
+
+    def test_no_reminder_between_intervals(self, state):
+        state["turn_count"] = 10
+        state["semantic_turn"] = 0
+        result = build_sync_reminder(state)
+        assert result is None

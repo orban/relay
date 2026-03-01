@@ -55,6 +55,22 @@ def rebuild_index(ws: Path, state: dict):
 
 STALENESS_MILD = 6    # turns before mild nudge
 STALENESS_LOUD = 16   # turns before strong warning
+SYNC_REMINDER_INTERVAL = 8  # emit hookSpecificOutput every N turns of staleness
+
+
+def build_sync_reminder(state: dict) -> str | None:
+    """Return a sync reminder string if staleness hits an interval boundary, else None."""
+    current_turn = state.get("turn_count", 0)
+    semantic_turn = state.get("semantic_turn", 0)
+    turns_stale = max(0, current_turn - semantic_turn)
+    if turns_stale < SYNC_REMINDER_INTERVAL:
+        return None
+    if turns_stale % SYNC_REMINDER_INTERVAL != 0:
+        return None
+    return (
+        f"Relay: workspace state is {turns_stale} turns stale. "
+        "Run /relay sync to update objective, next_actions, and open_questions."
+    )
 
 
 def staleness_warning(state: dict) -> list[str]:
@@ -285,6 +301,16 @@ def main():
         rebuild_index(ws, state)
         rebuild_exec_packet(ws, state)
         append_tasklog(ws, state, hook_data)
+
+        reminder = build_sync_reminder(state)
+        if reminder:
+            output = {
+                "hookSpecificOutput": {
+                    "hookEventName": "Stop",
+                    "additionalContext": reminder,
+                }
+            }
+            print(json.dumps(output))
 
         # Set last_updated and last_pack_turn to the SAME timestamp so the
         # skip guard works: next turn, if post_tool_use doesn't fire (bumping
