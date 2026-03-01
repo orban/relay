@@ -2,6 +2,7 @@
 
 import copy
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -10,6 +11,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+from entire_bridge import detect_entire, write_relay_context
 from init_workspace import (
     INITIAL_STATE,
     ensure_workspace,
@@ -466,3 +468,62 @@ class TestBuildNudgeMessage:
         assert result is not None
         assert "13" in result  # 15 - 2 = 13 turns stale
         assert "/relay sync" in result
+
+
+# ── detect_entire ────────────────────────────────────────
+
+
+class TestDetectEntire:
+    def test_no_entire_dir(self, tmp_path):
+        assert detect_entire(str(tmp_path)) is False
+
+    def test_entire_dir_without_settings(self, tmp_path):
+        (tmp_path / ".entire").mkdir()
+        assert detect_entire(str(tmp_path)) is False
+
+    def test_entire_dir_with_settings_no_binary(self, tmp_path):
+        (tmp_path / ".entire").mkdir()
+        (tmp_path / ".entire" / "settings.json").write_text("{}")
+        with patch("entire_bridge.shutil.which", return_value=None):
+            assert detect_entire(str(tmp_path)) is False
+
+    def test_entire_dir_with_settings_and_binary(self, tmp_path):
+        (tmp_path / ".entire").mkdir()
+        (tmp_path / ".entire" / "settings.json").write_text("{}")
+        with patch("entire_bridge.shutil.which", return_value="/usr/local/bin/entire"):
+            assert detect_entire(str(tmp_path)) is True
+
+
+# ── write_relay_context ──────────────────────────────────
+
+
+class TestWriteRelayContext:
+    def test_writes_markdown(self, tmp_path, state):
+        (tmp_path / ".entire" / "metadata" / "sess123").mkdir(parents=True)
+        state["workspace"]["objective"] = "test goal"
+        state["turn_count"] = 5
+        write_relay_context(str(tmp_path), "sess123", state)
+        out = tmp_path / ".entire" / "metadata" / "sess123" / "relay-context.md"
+        assert out.exists()
+        content = out.read_text()
+        assert "test goal" in content
+        assert "Relay Context" in content
+
+    def test_creates_metadata_dir(self, tmp_path, state):
+        (tmp_path / ".entire").mkdir()
+        write_relay_context(str(tmp_path), "new_sess", state)
+        out = tmp_path / ".entire" / "metadata" / "new_sess" / "relay-context.md"
+        assert out.exists()
+
+    def test_skips_empty_session_id(self, tmp_path, state):
+        write_relay_context(str(tmp_path), "", state)
+        # Should not create any files
+        assert not (tmp_path / ".entire" / "metadata").exists()
+
+    def test_empty_state(self, tmp_path, state):
+        (tmp_path / ".entire").mkdir()
+        write_relay_context(str(tmp_path), "sess", state)
+        content = (tmp_path / ".entire" / "metadata" / "sess" / "relay-context.md").read_text()
+        assert "_Not set._" in content
+        assert "_None._" in content
+        assert "_Empty._" in content
