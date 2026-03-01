@@ -40,18 +40,26 @@ Every 5 turns (if no markers were found that turn), spawn a background process t
 **Flow:**
 1. Stop hook writes `derived/extraction_context.json` (message + current workspace state)
 2. Spawns `extract_state.py` as a detached background process
-3. `extract_state.py` calls `claude --print -m haiku`, writes result to `derived/pending_suggestions.json`
+3. `extract_state.py` calls `claude --print --model haiku` with isolation flags, writes result to `derived/pending_suggestions.json`
 4. Next Stop hook checks for `pending_suggestions.json`
-5. If suggestions differ from current state, emits via `hookSpecificOutput`:
+5. If suggestions differ from current state, writes notification to `derived/notifications.txt` (surfaced by nudge.py on next SessionStart):
    > "Relay suggestion: objective may be 'migrate to OAuth2', next: [add PKCE, write tests]. Run `/relay accept` to apply, or ignore."
 6. `/relay accept` applies the suggestions. Suggestions expire after 3 turns.
 
 **Guard rails:**
-- Background process has 15s timeout, writes nothing on failure
+- Background process has 30s timeout, writes nothing on failure
 - Only runs if no markers were found (explicit > inferred)
 - Only runs every 5 turns (cost control — ~$0.005/session at 100 turns)
 - Suggestions file has a TTL field — ignored if older than 3 turns
 - `claude --print` not found → skip silently, log to errors.log
+- Only runs on main Stop events (not SubagentStop)
+
+**CLI isolation (required for nested invocation):**
+- `--setting-sources local` — prevents inheriting parent session settings/nesting detection
+- `--strict-mcp-config` — no MCP server discovery that could conflict with parent
+- `--dangerously-skip-permissions` — prevents permission prompts that would hang in background
+- `CLAUDECODE` env var stripped, `CLAUDE_NO_TELEMETRY=1` set
+- Prompt passed via stdin (not CLI arg) to avoid ARG_MAX limits
 
 ### Agent Training
 
@@ -72,11 +80,11 @@ Agent message arrives (Stop hook)
   │     NO  → Continue
   │
   ├── Pending suggestions from previous extraction?
-  │     YES, fresh (≤3 turns old) → Emit via hookSpecificOutput
+  │     YES, fresh (≤3 turns old) → Write to derived/notifications.txt
   │     YES, stale (>3 turns old) → Delete, ignore
   │     NO  → Continue
   │
-  ├── Time for async extraction? (turn_count % 5 == 0, no markers this turn)
+  ├── Time for async extraction? (gap ≥ 5 turns since last, no markers this turn, main Stop only)
   │     YES → Spawn background extractor
   │     NO  → Continue
   │
@@ -175,24 +183,13 @@ def apply_markers(state: dict, markers: dict):
 #!/usr/bin/env python3
 """Background state extraction via claude --print."""
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
+from datetime import datetime
 
-PROMPT = """Given this assistant message and current workspace state, extract any changes to these fields. Return ONLY a JSON object with changed fields (omit unchanged ones):
-- objective: string (what the agent is trying to accomplish)
-- next_actions: list of strings (what the agent plans to do next)
-- open_questions: list of strings (unresolved questions)
-- hypothesis: string (current working theory)
-- status: "active" or "idle"
-
-Assistant message:
-{message}
-
-Current state:
-{state}
-
-Return JSON only, no markdown fences."""
+TIMEOUT = 30
 
 def main():
     context_path = Path(sys.argv[1])
@@ -207,16 +204,26 @@ def main():
     )
 
     try:
+        # Isolation flags matching eval-harness pattern
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
+        env["CLAUDE_NO_TELEMETRY"] = "1"
+        cmd = [
+            "claude", "--print",
+            "--model", "haiku",
+            "--setting-sources", "local",
+            "--strict-mcp-config",
+            "--dangerously-skip-permissions",
+        ]
         result = subprocess.run(
-            ["claude", "--print", "-m", "haiku", prompt],
-            capture_output=True, text=True, timeout=15,
+            cmd, input=prompt,
+            capture_output=True, text=True, timeout=TIMEOUT, env=env,
         )
         if result.returncode != 0:
             return
 
         parsed = json.loads(result.stdout.strip())
         parsed["turn"] = turn
-        parsed["suggested_at"] = __import__("datetime").datetime.now().isoformat()
+        parsed["suggested_at"] = datetime.now().isoformat()
         output_path.write_text(json.dumps(parsed, indent=2) + "\n")
     except Exception:
         pass  # background process — fail silently
@@ -256,3 +263,10 @@ question, hypothesis, done.
 - Agent runs `/relay sync` manually → overwrites everything, clears pending suggestions
 - Multiple `objective` markers in one message → last one wins
 - Empty marker value `<!-- relay:objective -->` → ignored (empty string check)
+
+## Known Limitations
+
+- **Markers must be at end of response.** `last_assistant_message` only contains the final text block of the assistant's response. Markers placed before tool calls get cut off. Always drop markers after all tool calls in a response.
+- **SubagentStop isolation.** SubagentStop events carry the subagent's response in `last_assistant_message`, not the main conversation's. All marker parsing and extraction is gated to main Stop events only.
+- **Stop hook output schema.** Stop hooks only support `decision`/`reason`/`systemMessage` output — not `hookSpecificOutput.additionalContext`. Non-critical notifications are deferred to file (`derived/notifications.txt`) and picked up by nudge.py on the next SessionStart.
+- **Compaction prediction.** Uses interval-based math (average gap between compactions + last compaction turn), not absolute turn averages. Minimum interval clamped to 10 turns.

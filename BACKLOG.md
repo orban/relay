@@ -76,7 +76,7 @@
 - [x] **Read tracking** — PostToolUse hook now fires on `Read` (not just Write/Edit). Tracks `recently_read` list (last 5 unique paths), surfaced in EXEC_PACKET.md and RELOAD.md.
 - [x] **Git awareness** — `capture_git_context()` in pack.py reads branch, status, and recent commits. Stored in `state["git"]`, rendered in EXEC_PACKET.md and RELOAD.md.
 - [x] **Automatic objective inference** — `infer_objective()` extracts objective from first assistant message when `workspace.objective` is null. Tagged `[auto]`.
-- [x] **Compaction prediction** — `compaction_warning()` estimates remaining turns from `context_window` and `total_tokens_in`. Emits warning via hookSpecificOutput when <15% context remains.
+- [x] **Compaction prediction** — `predict_next_compaction()` uses interval-based math from compaction history. Critical warnings emitted via `decision: "block"` on Stop; informational via `derived/notifications.txt` for SessionStart pickup.
 - [x] **Test suite expansion** — 116 tests (up from 77).
 
 ---
@@ -94,8 +94,8 @@
 
 ### Layer 2: Async LLM extraction (background)
 
-- [x] **extract_state.py** — Background script that calls `claude --print -m haiku` to infer state changes from assistant messages. Writes `derived/pending_suggestions.json`. 15s timeout, fails silently.
-- [x] **Suggestion lifecycle** — `check_pending_suggestions()` reads pending file, checks 3-turn TTL, emits notification via hookSpecificOutput. Stale suggestions auto-deleted.
+- [x] **extract_state.py** — Background script that calls `claude --print --model haiku` with eval-harness isolation flags (`--setting-sources local`, `--strict-mcp-config`, `--dangerously-skip-permissions`) to infer state changes. Writes `derived/pending_suggestions.json`. 30s timeout, prompt via stdin, fails silently.
+- [x] **Suggestion lifecycle** — `check_pending_suggestions()` reads pending file, checks 3-turn TTL, writes notification to `derived/notifications.txt` (surfaced by nudge.py on next SessionStart). Stale suggestions auto-deleted.
 - [x] **Extraction interval** — Only spawns every 5 turns when no markers were found that turn. Explicit markers always take priority.
 
 ### Agent training

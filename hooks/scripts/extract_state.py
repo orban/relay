@@ -6,6 +6,7 @@ from assistant messages. Writes suggestions to pending_suggestions.json.
 """
 
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime
@@ -29,7 +30,7 @@ Current state:
 Return JSON only, no markdown fences."""
 
 MESSAGE_CAP = 2000
-TIMEOUT = 15
+TIMEOUT = 30
 
 
 def main():
@@ -57,10 +58,23 @@ def main():
     )
 
     try:
-        # Unset CLAUDECODE to allow nested claude --print invocation
-        env = {k: v for k, v in __import__("os").environ.items() if k != "CLAUDECODE"}
+        # Isolation flags matching eval-harness pattern:
+        # - Strip CLAUDECODE to avoid nesting detection
+        # - --setting-sources local: don't inherit parent session settings
+        # - --strict-mcp-config: no MCP server discovery
+        # - --dangerously-skip-permissions: no permission prompts (would hang)
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
+        env["CLAUDE_NO_TELEMETRY"] = "1"
+        cmd = [
+            "claude", "--print",
+            "--model", "haiku",
+            "--setting-sources", "local",
+            "--strict-mcp-config",
+            "--dangerously-skip-permissions",
+        ]
         result = subprocess.run(
-            ["claude", "--print", "--model", "haiku", prompt],
+            cmd,
+            input=prompt,
             capture_output=True,
             text=True,
             timeout=TIMEOUT,

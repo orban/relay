@@ -212,7 +212,7 @@ def compaction_warning(state: dict) -> str | None:
 5. If remaining <= 15: return approaching warning
 6. Else: return None
 
-Called in `pack.py` `main()` alongside `build_sync_reminder()`. Both can fire in the same turn — they're independent. Emitted via `hookSpecificOutput` with the same pattern.
+Called in `pack.py` `main()` alongside `build_sync_reminder()`. Both can fire in the same turn — they're independent. Critical compaction warnings use `decision: "block"` with `reason`; informational notifications written to `derived/notifications.txt` for SessionStart pickup.
 
 ### Edge cases
 
