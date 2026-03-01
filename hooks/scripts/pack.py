@@ -267,7 +267,7 @@ def main():
         # AND no stale artifacts were cleaned up.
         # Note: last_updated and last_pack_turn are set to the same value at
         # the end of each pack (see below), so this check only passes when
-        # post_tool_use.py called save_state() in between.
+        # another hook (post_tool_use, pre_compact) called save_state() in between.
         if not workspace_changed and not artifacts_cleaned:
             if state.get("last_updated") and state.get("last_pack_turn"):
                 if state["last_updated"] <= state["last_pack_turn"]:
