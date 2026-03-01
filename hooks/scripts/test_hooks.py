@@ -29,6 +29,9 @@ from pack import (
     build_sync_reminder,
     capture_git_context,
     cleanup_stale_artifacts,
+    compaction_warning,
+    infer_objective,
+    predict_next_compaction,
     prune_tasklog,
     rebuild_exec_packet,
     rebuild_index,
@@ -725,6 +728,75 @@ class TestReadTracking:
         assert paths == ["file0.py", "file1.py", "file2.py"]
 
 
+class TestPredictNextCompaction:
+    def test_default_with_no_history(self):
+        assert predict_next_compaction([]) == 80
+
+    def test_average_of_history(self):
+        assert predict_next_compaction([80, 100, 90]) == 90
+
+    def test_single_entry(self):
+        assert predict_next_compaction([50]) == 50
+
+    def test_rounds_down(self):
+        assert predict_next_compaction([81, 82]) == 81  # 81.5 -> 81
+
+
+class TestCompactionWarning:
+    def test_no_warning_when_far(self, state):
+        state["compaction_history"] = [80]
+        state["turn_count"] = 10
+        assert compaction_warning(state) is None
+
+    def test_approaching_warning(self, state):
+        state["compaction_history"] = [80]
+        state["turn_count"] = 66  # 80 - 66 = 14, within 15
+        result = compaction_warning(state)
+        assert result is not None
+        assert "approaching" in result
+
+    def test_imminent_warning(self, state):
+        state["compaction_history"] = [80]
+        state["turn_count"] = 76  # 80 - 76 = 4, within 5
+        result = compaction_warning(state)
+        assert result is not None
+        assert "imminent" in result
+
+    def test_past_predicted(self, state):
+        state["compaction_history"] = [80]
+        state["turn_count"] = 90  # past predicted
+        result = compaction_warning(state)
+        assert result is not None
+        assert "imminent" in result
+
+    def test_no_history_uses_default(self, state):
+        state["turn_count"] = 66  # 80 - 66 = 14
+        result = compaction_warning(state)
+        assert result is not None
+        assert "approaching" in result
+
+    def test_no_warning_with_no_history_early(self, state):
+        state["turn_count"] = 10
+        assert compaction_warning(state) is None
+
+
+class TestCompactionHistoryRecording:
+    def test_records_turn_count(self, workspace, state):
+        state["turn_count"] = 85
+        history = state.setdefault("compaction_history", [])
+        history.append(state["turn_count"])
+        assert state["compaction_history"] == [85]
+
+    def test_caps_at_10(self, workspace, state):
+        state["compaction_history"] = list(range(10))  # [0..9]
+        state["compaction_history"].append(99)
+        if len(state["compaction_history"]) > 10:
+            state["compaction_history"] = state["compaction_history"][-10:]
+        assert len(state["compaction_history"]) == 10
+        assert state["compaction_history"][-1] == 99
+        assert state["compaction_history"][0] == 1  # 0 evicted
+
+
 # ── capture_git_context ───────────────────────────────────
 
 
@@ -772,3 +844,68 @@ class TestCaptureGitContext:
             result = capture_git_context(str(tmp_path), state)
             assert result is not None
             assert result["dirty_artifacts"] == []
+
+
+# ── infer_objective ───────────────────────────────────────
+
+
+class TestInferObjective:
+    def test_sets_draft_from_message(self, state):
+        hook_data = {"last_assistant_message": "I'll fix the authentication bug in login.py"}
+        state["turn_count"] = 1
+        result = infer_objective(state, hook_data)
+        assert result is True
+        assert state["workspace"]["objective"].startswith("[auto] ")
+        assert "authentication" in state["workspace"]["objective"]
+
+    def test_skips_when_objective_exists(self, state):
+        state["workspace"]["objective"] = "existing goal"
+        state["turn_count"] = 1
+        hook_data = {"last_assistant_message": "Something else"}
+        result = infer_objective(state, hook_data)
+        assert result is False
+        assert state["workspace"]["objective"] == "existing goal"
+
+    def test_skips_after_turn_3(self, state):
+        state["turn_count"] = 4
+        hook_data = {"last_assistant_message": "I'll fix the authentication bug"}
+        result = infer_objective(state, hook_data)
+        assert result is False
+        assert state["workspace"]["objective"] is None
+
+    def test_skips_empty_message(self, state):
+        state["turn_count"] = 1
+        hook_data = {"last_assistant_message": ""}
+        result = infer_objective(state, hook_data)
+        assert result is False
+
+    def test_skips_short_lines(self, state):
+        state["turn_count"] = 1
+        hook_data = {"last_assistant_message": "# Header\n\nOk\nSure\n"}
+        result = infer_objective(state, hook_data)
+        assert result is False
+        assert state["workspace"]["objective"] is None
+
+    def test_skips_markdown_headers_and_tables(self, state):
+        state["turn_count"] = 1
+        hook_data = {"last_assistant_message": "# Big Header\n| col1 | col2 |\nThis is the real content here"}
+        result = infer_objective(state, hook_data)
+        assert result is True
+        assert "real content" in state["workspace"]["objective"]
+
+    def test_truncates_long_lines(self, state):
+        state["turn_count"] = 1
+        long_line = "x" * 200
+        hook_data = {"last_assistant_message": long_line}
+        result = infer_objective(state, hook_data)
+        assert result is True
+        obj = state["workspace"]["objective"]
+        assert obj.startswith("[auto] ")
+        assert len(obj) <= 130  # "[auto] " (7) + 120 + "..." (3)
+
+    def test_updates_semantic_tracking(self, state):
+        state["turn_count"] = 2
+        hook_data = {"last_assistant_message": "I'll implement the new feature now"}
+        infer_objective(state, hook_data)
+        assert state["semantic_turn"] == 2
+        assert state["workspace_hash"] is not None

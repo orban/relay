@@ -244,6 +244,12 @@ def main():
         ws = ensure_workspace(cwd)
         state = load_state(ws)
 
+        # Record this compaction's turn count for prediction
+        history = state.setdefault("compaction_history", [])
+        history.append(state.get("turn_count", 0))
+        if len(history) > 10:
+            state["compaction_history"] = history[-10:]
+
         # Bump compaction count
         state["compaction_count"] = state.get("compaction_count", 0) + 1
 
