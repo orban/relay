@@ -5,6 +5,8 @@ When Claude writes or edits a file, this hook:
   1. Generates an artifact ID
   2. Adds it to STATE.json with provenance (tool, timestamp, path)
   3. Adds it to the working_set
+
+Also tracks recently read files via the Read tool.
 """
 
 import hashlib
@@ -48,6 +50,21 @@ KIND_MAP = {
 }
 
 
+MAX_RECENTLY_READ = 20
+
+
+def track_read(state: dict, rel_path: str, timestamp: str):
+    """Add or update a file in the recently_read list."""
+    reading = state.setdefault("recently_read", [])
+    # Remove existing entry for this path (dedup)
+    reading[:] = [e for e in reading if e["path"] != rel_path]
+    # Append at end with updated timestamp
+    reading.append({"path": rel_path, "last_read": timestamp})
+    # Cap at MAX_RECENTLY_READ
+    if len(reading) > MAX_RECENTLY_READ:
+        state["recently_read"] = reading[-MAX_RECENTLY_READ:]
+
+
 def classify_file(path: str) -> str:
     ext = Path(path).suffix.lower()
     return KIND_MAP.get(ext, "file")
@@ -71,8 +88,8 @@ def main():
     if not cwd:
         sys.exit(0)
 
-    # Only handle file-producing tools
-    if tool_name not in ("Write", "Edit"):
+    # Only handle file-producing and file-reading tools
+    if tool_name not in ("Write", "Edit", "Read"):
         sys.exit(0)
 
     file_path = tool_input.get("file_path", "")
@@ -81,6 +98,25 @@ def main():
 
     # Skip registering workspace's own files to avoid recursion
     if ".agent-workspace" in file_path:
+        sys.exit(0)
+
+    if tool_name == "Read":
+        try:
+            ws = ensure_workspace(cwd)
+            state = load_state(ws)
+            now = datetime.now().isoformat()
+            try:
+                rel_path = str(Path(file_path).relative_to(cwd))
+            except ValueError:
+                rel_path = file_path
+            track_read(state, rel_path, now)
+            save_state(ws, state)
+        except Exception as exc:
+            try:
+                from init_workspace import log_error
+                log_error(Path(cwd) / ".agent-workspace", "post_tool_use", exc)
+            except Exception:
+                pass
         sys.exit(0)
 
     try:

@@ -1,6 +1,7 @@
 """Tests for relay hook scripts."""
 
 import copy
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,6 +13,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent))
 
 from entire_bridge import detect_entire, write_relay_context
+from post_tool_use import track_read
 from init_workspace import (
     INITIAL_STATE,
     ensure_workspace,
@@ -326,6 +328,9 @@ class TestWorkspaceIO:
         assert state["version"] == "1.0.0"
         assert state["turn_count"] == 0
         assert state["workspace"]["objective"] is None
+        assert state["recently_read"] == []
+        assert state["git"] is None
+        assert state["compaction_history"] == []
 
     def test_load_state_fallback_is_deep_copy(self, tmp_path):
         # Simulate missing STATE.json
@@ -676,3 +681,44 @@ class TestLogError:
         # Even with a non-existent workspace, log_error should not raise
         bad_ws = tmp_path / "nonexistent"
         log_error(bad_ws, "test", ValueError("x"))  # should not raise
+
+
+# ── track_read ────────────────────────────────────────────
+
+
+class TestReadTracking:
+    def test_adds_read_entry(self, state):
+        track_read(state, "src/main.py", "2026-03-01T12:00:00")
+        assert len(state["recently_read"]) == 1
+        assert state["recently_read"][0]["path"] == "src/main.py"
+        assert state["recently_read"][0]["last_read"] == "2026-03-01T12:00:00"
+
+    def test_dedup_updates_timestamp(self, state):
+        track_read(state, "src/main.py", "2026-03-01T12:00:00")
+        track_read(state, "src/other.py", "2026-03-01T12:01:00")
+        track_read(state, "src/main.py", "2026-03-01T12:05:00")
+        assert len(state["recently_read"]) == 2
+        assert state["recently_read"][-1]["path"] == "src/main.py"
+        assert state["recently_read"][-1]["last_read"] == "2026-03-01T12:05:00"
+        assert state["recently_read"][0]["path"] == "src/other.py"
+
+    def test_caps_at_20(self, state):
+        for i in range(20):
+            track_read(state, f"file{i}.py", f"2026-03-01T{i:02d}:00:00")
+        assert len(state["recently_read"]) == 20
+        track_read(state, "new.py", "2026-03-01T21:00:00")
+        assert len(state["recently_read"]) == 20
+        assert state["recently_read"][-1]["path"] == "new.py"
+        assert state["recently_read"][0]["path"] == "file1.py"
+
+    def test_initializes_recently_read_if_missing(self):
+        bare_state = {}
+        track_read(bare_state, "foo.py", "2026-03-01T10:00:00")
+        assert "recently_read" in bare_state
+        assert bare_state["recently_read"][0]["path"] == "foo.py"
+
+    def test_order_preserved_for_new_entries(self, state):
+        for i in range(3):
+            track_read(state, f"file{i}.py", f"2026-03-01T0{i}:00:00")
+        paths = [e["path"] for e in state["recently_read"]]
+        assert paths == ["file0.py", "file1.py", "file2.py"]
