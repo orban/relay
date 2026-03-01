@@ -82,10 +82,15 @@ def main():
             "workspace state. Supported: objective, next, question, hypothesis, done."
         )
 
-        if msg:
-            context = f"{msg}\n{marker_tip}"
-        else:
-            context = marker_tip
+        # Pick up deferred notifications from Stop hook
+        notif_path = ws / "derived" / "notifications.txt"
+        deferred = ""
+        if notif_path.exists():
+            deferred = notif_path.read_text().strip()
+            notif_path.unlink()
+
+        parts = [p for p in [msg, deferred, marker_tip] if p]
+        context = "\n".join(parts)
 
         output = {
             "hookSpecificOutput": {

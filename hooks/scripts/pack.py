@@ -573,17 +573,23 @@ def main():
         # Bump turn count before building derived files so staleness calc is current
         state["turn_count"] = state.get("turn_count", 0) + 1
 
-        # Parse and apply structured markers from assistant message
-        last_msg = hook_data.get("last_assistant_message", "")
-        markers = parse_markers(last_msg)
-        markers_applied = apply_markers(state, markers)
-        if markers_applied:
-            state["last_marker_turn"] = state["turn_count"]
-            state["workspace_hash"] = hash_workspace(state)
-            state["semantic_turn"] = state["turn_count"]
+        # Parse and apply structured markers from assistant message.
+        # Only from Stop events — SubagentStop carries the subagent's message,
+        # which won't contain markers from the main conversation.
+        is_main_stop = hook_data.get("hook_event_name") != "SubagentStop"
+        markers = {}
+        markers_applied = False
+        if is_main_stop:
+            last_msg = hook_data.get("last_assistant_message", "")
+            markers = parse_markers(last_msg)
+            markers_applied = apply_markers(state, markers)
+            if markers_applied:
+                state["last_marker_turn"] = state["turn_count"]
+                state["workspace_hash"] = hash_workspace(state)
+                state["semantic_turn"] = state["turn_count"]
 
         # Auto-infer objective from early assistant messages (only if no markers set it)
-        if "objective" not in markers:
+        if is_main_stop and "objective" not in markers:
             infer_objective(state, hook_data)
 
         # Capture git branch and dirty working-set files
@@ -619,16 +625,16 @@ def main():
             notif_path.parent.mkdir(parents=True, exist_ok=True)
             notif_path.write_text(" | ".join(notifications))
 
-        # Block stop only for critical compaction warnings
-        if comp_warn:
+        # Block stop only for critical compaction warnings (main Stop only)
+        if comp_warn and is_main_stop:
             output = {
                 "decision": "block",
                 "reason": comp_warn,
             }
             print(json.dumps(output))
 
-        # Spawn async LLM extraction if no markers found this turn
-        if not markers_applied:
+        # Spawn async LLM extraction if no markers found this turn (main Stop only)
+        if is_main_stop and not markers_applied:
             spawn_extraction(ws, state, hook_data)
 
         # Set last_updated and last_pack_turn to the SAME timestamp so the
