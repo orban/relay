@@ -27,6 +27,7 @@ from pack import (
     STALENESS_MILD,
     append_tasklog,
     build_sync_reminder,
+    capture_git_context,
     cleanup_stale_artifacts,
     prune_tasklog,
     rebuild_exec_packet,
@@ -722,3 +723,52 @@ class TestReadTracking:
             track_read(state, f"file{i}.py", f"2026-03-01T0{i}:00:00")
         paths = [e["path"] for e in state["recently_read"]]
         assert paths == ["file0.py", "file1.py", "file2.py"]
+
+
+# ── capture_git_context ───────────────────────────────────
+
+
+class TestCaptureGitContext:
+    def test_captures_branch(self, tmp_path, state):
+        with patch("pack.subprocess.run") as mock_run:
+            mock_run.return_value = type("Result", (), {"returncode": 0, "stdout": "main\n"})()
+            result = capture_git_context(str(tmp_path), state)
+            assert result is not None
+            assert result["branch"] == "main"
+            assert "captured_at" in result
+
+    def test_returns_none_on_failure(self, tmp_path, state):
+        with patch("pack.subprocess.run") as mock_run:
+            mock_run.return_value = type("Result", (), {"returncode": 128, "stdout": ""})()
+            result = capture_git_context(str(tmp_path), state)
+            assert result is None
+
+    def test_returns_none_on_timeout(self, tmp_path, state):
+        with patch("pack.subprocess.run", side_effect=subprocess.TimeoutExpired("git", 3)):
+            result = capture_git_context(str(tmp_path), state)
+            assert result is None
+
+    def test_detects_dirty_artifacts(self, tmp_path, state):
+        state["artifacts"] = {"a_1": {"path": "src/main.py"}, "a_2": {"path": "src/clean.py"}}
+        state["working_set"] = ["a_1", "a_2"]
+
+        def mock_run_side_effect(*args, **kwargs):
+            cmd = args[0]
+            if "branch" in cmd:
+                return type("Result", (), {"returncode": 0, "stdout": "feat/test\n"})()
+            if "diff" in cmd:
+                return type("Result", (), {"returncode": 0, "stdout": "src/main.py\n"})()
+            return type("Result", (), {"returncode": 0, "stdout": ""})()
+
+        with patch("pack.subprocess.run", side_effect=mock_run_side_effect):
+            result = capture_git_context(str(tmp_path), state)
+            assert result is not None
+            assert result["branch"] == "feat/test"
+            assert "src/main.py" in result["dirty_artifacts"]
+
+    def test_empty_working_set(self, tmp_path, state):
+        with patch("pack.subprocess.run") as mock_run:
+            mock_run.return_value = type("Result", (), {"returncode": 0, "stdout": "main\n"})()
+            result = capture_git_context(str(tmp_path), state)
+            assert result is not None
+            assert result["dirty_artifacts"] == []

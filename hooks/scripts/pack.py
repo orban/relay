@@ -9,6 +9,7 @@ Updates:
 """
 
 import json
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -71,6 +72,74 @@ def build_sync_reminder(state: dict) -> str | None:
         f"Relay: workspace state is {turns_stale} turns stale. "
         "Run /relay sync to update objective, next_actions, and open_questions."
     )
+
+
+DEFAULT_COMPACTION_TURN = 80
+COMPACTION_WARN_BUFFER = 15
+COMPACTION_URGENT_BUFFER = 5
+MAX_COMPACTION_HISTORY = 10
+
+
+def predict_next_compaction(history: list[int]) -> int:
+    """Predict the next compaction turn from history. Default 80 if no data."""
+    if not history:
+        return DEFAULT_COMPACTION_TURN
+    return int(sum(history) / len(history))
+
+
+def compaction_warning(state: dict) -> str | None:
+    """Return a compaction warning if approaching predicted compaction, else None."""
+    history = state.get("compaction_history", [])
+    predicted = predict_next_compaction(history)
+    current = state.get("turn_count", 0)
+    remaining = predicted - current
+
+    if remaining <= COMPACTION_URGENT_BUFFER:
+        return (
+            f"Relay: compaction imminent (~{max(0, remaining)} turns). "
+            "Run /relay sync NOW to preserve workspace state."
+        )
+    if remaining <= COMPACTION_WARN_BUFFER:
+        return (
+            f"Relay: compaction approaching (~{remaining} turns). "
+            "Consider running /relay sync to update workspace state."
+        )
+    return None
+
+
+AUTO_OBJECTIVE_MAX_TURN = 3
+
+
+def infer_objective(state: dict, hook_data: dict) -> bool:
+    """Set a draft objective from assistant message if none exists. Returns True if set."""
+    wk = state.get("workspace", {})
+    if wk.get("objective") is not None:
+        return False
+    if state.get("turn_count", 0) > AUTO_OBJECTIVE_MAX_TURN:
+        return False
+
+    last_msg = hook_data.get("last_assistant_message", "")
+    if not last_msg:
+        return False
+
+    # Find first substantive line
+    for line in last_msg.strip().split("\n"):
+        line = line.strip()
+        # Skip empty, markdown headers, table rows, short lines
+        if not line or line.startswith("#") or line.startswith("|") or len(line) < 10:
+            continue
+        # Found a substantive line — use it as draft objective
+        draft = line[:120]
+        if len(line) > 120:
+            draft += "..."
+        wk["objective"] = f"[auto] {draft}"
+
+        # Reset staleness since we just updated semantic state
+        state["workspace_hash"] = hash_workspace(state)
+        state["semantic_turn"] = state.get("turn_count", 0)
+        return True
+
+    return False
 
 
 def staleness_warning(state: dict) -> list[str]:
@@ -248,6 +317,54 @@ def prune_tasklog(tasklog: Path):
         return
     kept = entries[-MAX_TASKLOG_TURNS:]
     tasklog.write_text(header + "\n## Turn ".join([""] + kept))
+
+
+def capture_git_context(cwd: str, state: dict) -> dict | None:
+    """Capture git branch and dirty working-set files. Returns None on failure."""
+    try:
+        # Get current branch
+        result = subprocess.run(
+            ["git", "branch", "--show-current"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        if result.returncode != 0:
+            return None
+        branch = result.stdout.strip()
+        if not branch:
+            return None
+
+        # Check which working-set artifact paths are dirty
+        artifacts = state.get("artifacts", {})
+        working = state.get("working_set", [])
+        paths = []
+        for aid in working:
+            art = artifacts.get(aid, {})
+            p = art.get("path")
+            if p:
+                paths.append(p)
+
+        dirty = []
+        if paths:
+            result = subprocess.run(
+                ["git", "diff", "--name-only", "--"] + paths,
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                dirty = result.stdout.strip().split("\n")
+
+        return {
+            "branch": branch,
+            "dirty_artifacts": dirty,
+            "captured_at": datetime.now().isoformat(),
+        }
+    except (subprocess.TimeoutExpired, OSError, FileNotFoundError):
+        return None
 
 
 def main():
