@@ -28,7 +28,8 @@ from pack import (
     rebuild_index,
     staleness_warning,
 )
-from pre_compact import build_reload_snippet, build_summary
+from nudge import build_nudge_message
+from pre_compact import build_reload_snippet, build_summary, extract_recent_tasklog
 
 
 # ── Fixtures ──────────────────────────────────────────────
@@ -383,3 +384,85 @@ class TestBuildSyncReminder:
         state["semantic_turn"] = 0
         result = build_sync_reminder(state)
         assert result is None
+
+
+class TestExtractRecentTasklog:
+    def test_empty_tasklog(self, workspace):
+        result = extract_recent_tasklog(workspace)
+        assert result == ""
+
+    def test_extracts_last_entries(self, workspace):
+        tasklog = workspace / "TASKLOG.md"
+        entries = ["# Task Log\n\n---\n"]
+        for i in range(10):
+            entries.append(f"\n## Turn {i} — 2026-02-28\n\n- entry {i}\n")
+        tasklog.write_text("".join(entries))
+
+        result = extract_recent_tasklog(workspace, max_entries=5)
+        assert "Turn 9" in result
+        assert "Turn 5" in result
+        assert "Turn 4" not in result
+
+    def test_fewer_than_max(self, workspace):
+        tasklog = workspace / "TASKLOG.md"
+        tasklog.write_text("# Task Log\n\n---\n\n## Turn 1 — 2026-02-28\n\n- only one\n")
+
+        result = extract_recent_tasklog(workspace, max_entries=5)
+        assert "Turn 1" in result
+        assert "only one" in result
+
+
+class TestBuildReloadSnippetWithHistory:
+    def test_includes_recent_history_section(self, workspace, state):
+        tasklog = workspace / "TASKLOG.md"
+        entries = ["# Task Log\n\n---\n"]
+        for i in range(3):
+            entries.append(f"\n## Turn {i} — 2026-02-28\n\n- did thing {i}\n")
+        tasklog.write_text("".join(entries))
+
+        snippet = build_reload_snippet(state, ws=workspace)
+        assert "## Recent History" in snippet
+        assert "Turn 2" in snippet
+
+
+class TestBuildNudgeMessage:
+    def test_no_workspace(self):
+        result = build_nudge_message(None)
+        assert result is None
+
+    def test_objective_set(self, state):
+        state["workspace"]["objective"] = "do stuff"
+        state["turn_count"] = 20
+        state["semantic_turn"] = 1
+        result = build_nudge_message(state)
+        # Even if stale, nudge fires because state is stale
+        assert result is not None
+        assert "stale" in result
+
+    def test_objective_set_and_fresh(self, state):
+        state["workspace"]["objective"] = "do stuff"
+        state["turn_count"] = 3
+        state["semantic_turn"] = 2
+        result = build_nudge_message(state)
+        assert result is None
+
+    def test_no_objective_with_artifacts(self, state):
+        state["artifacts"] = {"a_1": {"path": "foo.py"}}
+        state["turn_count"] = 3
+        result = build_nudge_message(state)
+        assert result is not None
+        assert "no objective" in result.lower() or "objective" in result.lower()
+
+    def test_no_objective_empty_workspace(self, state):
+        result = build_nudge_message(state)
+        assert result is not None
+        assert "When you start working" in result
+
+    def test_stale_with_objective(self, state):
+        state["workspace"]["objective"] = "ship it"
+        state["turn_count"] = 15
+        state["semantic_turn"] = 2
+        result = build_nudge_message(state)
+        assert result is not None
+        assert "13" in result  # 15 - 2 = 13 turns stale
+        assert "/relay sync" in result

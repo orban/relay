@@ -31,9 +31,26 @@ except ImportError:
         pass
 
 
-def build_reload_snippet(state: dict) -> str:
+RELOAD_TASKLOG_ENTRIES = 5
+
+
+def extract_recent_tasklog(ws: Path, max_entries: int = RELOAD_TASKLOG_ENTRIES) -> str:
+    """Extract the last N tasklog entries as a string."""
+    tasklog = ws / "TASKLOG.md"
+    if not tasklog.exists():
+        return ""
+    content = tasklog.read_text()
+    parts = content.split("\n## Turn ")
+    entries = parts[1:]  # skip header
+    if not entries:
+        return ""
+    kept = entries[-max_entries:]
+    return "\n## Turn ".join([""] + kept).strip()
+
+
+def build_reload_snippet(state: dict, ws: Path | None = None) -> str:
     """Build a minimal markdown snippet the agent can read after compaction."""
-    ws = state.get("workspace", {})
+    wk = state.get("workspace", {})
     lines = [
         "# RELOAD — Post-Compaction Context",
         "",
@@ -42,24 +59,24 @@ def build_reload_snippet(state: dict) -> str:
         "",
         "## Objective",
         "",
-        ws.get("objective") or "_Not set._",
+        wk.get("objective") or "_Not set._",
         "",
         "## Hypothesis",
         "",
-        ws.get("hypothesis") or "_None._",
+        wk.get("hypothesis") or "_None._",
         "",
         "## Open Questions",
         "",
     ]
-    for q in ws.get("open_questions", []):
+    for q in wk.get("open_questions", []):
         lines.append(f"- {q}")
-    if not ws.get("open_questions"):
+    if not wk.get("open_questions"):
         lines.append("_None._")
 
     lines += ["", "## Next Actions", ""]
-    for a in ws.get("next_actions", []):
+    for a in wk.get("next_actions", []):
         lines.append(f"- {a}")
-    if not ws.get("next_actions"):
+    if not wk.get("next_actions"):
         lines.append("_None._")
 
     lines += ["", "## Working Set", ""]
@@ -73,6 +90,12 @@ def build_reload_snippet(state: dict) -> str:
             lines.append(f"| {aid} | {art.get('kind', '?')} | {art.get('path', '?')} |")
     else:
         lines.append("_Empty._")
+
+    # Add recent history if workspace path provided
+    if ws is not None:
+        history = extract_recent_tasklog(ws)
+        if history:
+            lines += ["", "## Recent History", "", history]
 
     lines += [
         "",
@@ -139,7 +162,7 @@ def main():
         state["compaction_count"] = state.get("compaction_count", 0) + 1
 
         # Write reload snippet
-        reload_content = build_reload_snippet(state)
+        reload_content = build_reload_snippet(state, ws=ws)
         (ws / "derived" / "RELOAD.md").write_text(reload_content)
 
         # Write timestamped summary
