@@ -42,7 +42,9 @@ def main():
                         f"{content}\n"
                         "=== END RELOAD ===\n"
                         "Read .agent-workspace/STATE.json and .agent-workspace/EXEC_PACKET.md "
-                        "for full context."
+                        "for full context.\n"
+                        "IMPORTANT: After resuming, verify that objective/next_actions/open_questions "
+                        "still reflect reality. Update STATE.json if stale. Use /relay sync."
                     ),
                 }
             }

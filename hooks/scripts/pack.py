@@ -104,6 +104,10 @@ def rebuild_exec_packet(ws: Path, state: dict):
         "",
         "---",
         "",
+        "**Reminder:** Hooks auto-track file artifacts, but objective, next_actions,",
+        "open_questions, and hypothesis are YOUR responsibility. Update STATE.json",
+        "when goals change, phases shift, or compaction is near. Use `/relay sync`.",
+        "",
         f"_Auto-updated by workspace hooks. Last pack: {now}._",
         "",
     ]

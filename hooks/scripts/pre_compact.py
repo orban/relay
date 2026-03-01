@@ -81,6 +81,10 @@ def build_reload_snippet(state: dict) -> str:
         "Read `.agent-workspace/STATE.json` for full state.",
         "Read `.agent-workspace/EXEC_PACKET.md` for narrative context.",
         "Read `.agent-workspace/TASKLOG.md` for history.",
+        "",
+        "**Important:** The fields above (objective, next_actions, open_questions, hypothesis)",
+        "may be stale if they weren't updated before compaction. After resuming, verify they",
+        "still reflect reality and update STATE.json if not. Use `/relay sync` for a guided update.",
     ]
     return "\n".join(lines) + "\n"
 

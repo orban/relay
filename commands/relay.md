@@ -1,7 +1,7 @@
 ---
 name: relay
 description: View and manage the relay workspace state (.agent-workspace/)
-argument-hint: "[status|reset|pack|forget|objective]"
+argument-hint: "[status|sync|reset|pack|forget|objective]"
 ---
 
 # /relay — Workspace state manager
@@ -22,6 +22,24 @@ Read `.agent-workspace/STATE.json` and display a concise status report:
 - **Next actions**: list workspace.next_actions
 
 If `.agent-workspace/` doesn't exist, say: "No relay workspace in this project. One will be created automatically when you start working."
+
+## /relay sync
+
+Update all semantic workspace fields to reflect the current situation. This is the most important command — it ensures your narrative state matches reality before compaction, handoff, or a new phase of work.
+
+1. Read `.agent-workspace/STATE.json`
+2. Assess the current state of the conversation: what's the active goal? What just happened? What's next? What's unresolved?
+3. Update all of these fields in `workspace`:
+   - `objective` — the current top-level goal (what are we trying to accomplish?)
+   - `status` — one of: `idle`, `in_progress`, `blocked`, `completed`
+   - `hypothesis` — current working theory or approach (null if none)
+   - `next_actions` — concrete next steps as an array of strings
+   - `open_questions` — unresolved unknowns or decisions as an array of strings
+4. Save state
+
+Show a brief summary of what you set each field to, so the user can confirm it looks right.
+
+Note: This is a *semantic* operation. Don't just copy the old values — actually reflect on where things stand and write fresh, accurate state.
 
 ## /relay reset
 
