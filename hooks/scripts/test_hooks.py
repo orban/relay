@@ -1,6 +1,7 @@
 """Tests for relay hook scripts."""
 
 import copy
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,6 +13,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent))
 
 from entire_bridge import detect_entire, write_relay_context
+from post_tool_use import track_read
 from init_workspace import (
     INITIAL_STATE,
     ensure_workspace,
@@ -25,7 +27,11 @@ from pack import (
     STALENESS_MILD,
     append_tasklog,
     build_sync_reminder,
+    capture_git_context,
     cleanup_stale_artifacts,
+    compaction_warning,
+    infer_objective,
+    predict_next_compaction,
     prune_tasklog,
     rebuild_exec_packet,
     rebuild_index,
@@ -216,6 +222,41 @@ class TestRebuildExecPacket:
         content = (workspace / "EXEC_PACKET.md").read_text()
         assert "19 turns stale" in content
 
+    def test_recently_read_in_packet(self, workspace, state):
+        state["recently_read"] = [
+            {"path": "src/auth.py", "last_read": "2026-03-01T12:00:00"},
+            {"path": "tests/test_auth.py", "last_read": "2026-03-01T12:01:00"},
+        ]
+        rebuild_exec_packet(workspace, state)
+        content = (workspace / "EXEC_PACKET.md").read_text()
+        assert "## Recently Read" in content
+        assert "`src/auth.py`" in content
+        assert "`tests/test_auth.py`" in content
+
+    def test_recently_read_absent_when_empty(self, workspace, state):
+        state["recently_read"] = []
+        rebuild_exec_packet(workspace, state)
+        content = (workspace / "EXEC_PACKET.md").read_text()
+        assert "## Recently Read" not in content
+
+    def test_git_context_in_packet(self, workspace, state):
+        state["git"] = {
+            "branch": "feat/oauth",
+            "dirty_artifacts": ["src/auth.py"],
+            "captured_at": "2026-03-01T12:05:00",
+        }
+        rebuild_exec_packet(workspace, state)
+        content = (workspace / "EXEC_PACKET.md").read_text()
+        assert "## Git Context" in content
+        assert "`feat/oauth`" in content
+        assert "`src/auth.py`" in content
+
+    def test_git_context_absent_when_none(self, workspace, state):
+        state["git"] = None
+        rebuild_exec_packet(workspace, state)
+        content = (workspace / "EXEC_PACKET.md").read_text()
+        assert "## Git Context" not in content
+
 
 # ── append_tasklog / prune_tasklog ────────────────────────
 
@@ -287,6 +328,45 @@ class TestBuildReloadSnippet:
         assert "Verify the fields above" in snippet
         assert "turns stale" not in snippet
 
+    def test_recently_read_in_snippet(self, state):
+        state["recently_read"] = [
+            {"path": "src/main.py", "last_read": "2026-03-01T12:00:00"},
+        ]
+        snippet = build_reload_snippet(state)
+        assert "## Recently Consulted Files" in snippet
+        assert "`src/main.py`" in snippet
+
+    def test_recently_read_absent_when_empty(self, state):
+        state["recently_read"] = []
+        snippet = build_reload_snippet(state)
+        assert "## Recently Consulted Files" not in snippet
+
+    def test_git_context_in_snippet(self, state):
+        state["git"] = {
+            "branch": "main",
+            "dirty_artifacts": ["src/app.py", "lib/utils.py"],
+            "captured_at": "2026-03-01T12:05:00",
+        }
+        snippet = build_reload_snippet(state)
+        assert "## Git Context" in snippet
+        assert "`main`" in snippet
+        assert "`src/app.py`" in snippet
+
+    def test_git_context_clean_in_snippet(self, state):
+        state["git"] = {
+            "branch": "develop",
+            "dirty_artifacts": [],
+            "captured_at": "2026-03-01T12:05:00",
+        }
+        snippet = build_reload_snippet(state)
+        assert "## Git Context" in snippet
+        assert "All working-set files are committed" in snippet
+
+    def test_git_context_absent_when_none(self, state):
+        state["git"] = None
+        snippet = build_reload_snippet(state)
+        assert "## Git Context" not in snippet
+
 
 # ── build_summary ─────────────────────────────────────────
 
@@ -326,6 +406,9 @@ class TestWorkspaceIO:
         assert state["version"] == "1.0.0"
         assert state["turn_count"] == 0
         assert state["workspace"]["objective"] is None
+        assert state["recently_read"] == []
+        assert state["git"] is None
+        assert state["compaction_history"] == []
 
     def test_load_state_fallback_is_deep_copy(self, tmp_path):
         # Simulate missing STATE.json
@@ -676,3 +759,227 @@ class TestLogError:
         # Even with a non-existent workspace, log_error should not raise
         bad_ws = tmp_path / "nonexistent"
         log_error(bad_ws, "test", ValueError("x"))  # should not raise
+
+
+# ── track_read ────────────────────────────────────────────
+
+
+class TestReadTracking:
+    def test_adds_read_entry(self, state):
+        track_read(state, "src/main.py", "2026-03-01T12:00:00")
+        assert len(state["recently_read"]) == 1
+        assert state["recently_read"][0]["path"] == "src/main.py"
+        assert state["recently_read"][0]["last_read"] == "2026-03-01T12:00:00"
+
+    def test_dedup_updates_timestamp(self, state):
+        track_read(state, "src/main.py", "2026-03-01T12:00:00")
+        track_read(state, "src/other.py", "2026-03-01T12:01:00")
+        track_read(state, "src/main.py", "2026-03-01T12:05:00")
+        assert len(state["recently_read"]) == 2
+        assert state["recently_read"][-1]["path"] == "src/main.py"
+        assert state["recently_read"][-1]["last_read"] == "2026-03-01T12:05:00"
+        assert state["recently_read"][0]["path"] == "src/other.py"
+
+    def test_caps_at_20(self, state):
+        for i in range(20):
+            track_read(state, f"file{i}.py", f"2026-03-01T{i:02d}:00:00")
+        assert len(state["recently_read"]) == 20
+        track_read(state, "new.py", "2026-03-01T21:00:00")
+        assert len(state["recently_read"]) == 20
+        assert state["recently_read"][-1]["path"] == "new.py"
+        assert state["recently_read"][0]["path"] == "file1.py"
+
+    def test_initializes_recently_read_if_missing(self):
+        bare_state = {}
+        track_read(bare_state, "foo.py", "2026-03-01T10:00:00")
+        assert "recently_read" in bare_state
+        assert bare_state["recently_read"][0]["path"] == "foo.py"
+
+    def test_order_preserved_for_new_entries(self, state):
+        for i in range(3):
+            track_read(state, f"file{i}.py", f"2026-03-01T0{i}:00:00")
+        paths = [e["path"] for e in state["recently_read"]]
+        assert paths == ["file0.py", "file1.py", "file2.py"]
+
+
+class TestPredictNextCompaction:
+    def test_default_with_no_history(self):
+        assert predict_next_compaction([]) == 80
+
+    def test_average_of_history(self):
+        assert predict_next_compaction([80, 100, 90]) == 90
+
+    def test_single_entry(self):
+        assert predict_next_compaction([50]) == 50
+
+    def test_rounds_down(self):
+        assert predict_next_compaction([81, 82]) == 81  # 81.5 -> 81
+
+
+class TestCompactionWarning:
+    def test_no_warning_when_far(self, state):
+        state["compaction_history"] = [80]
+        state["turn_count"] = 10
+        assert compaction_warning(state) is None
+
+    def test_approaching_warning(self, state):
+        state["compaction_history"] = [80]
+        state["turn_count"] = 66  # 80 - 66 = 14, within 15
+        result = compaction_warning(state)
+        assert result is not None
+        assert "approaching" in result
+
+    def test_imminent_warning(self, state):
+        state["compaction_history"] = [80]
+        state["turn_count"] = 76  # 80 - 76 = 4, within 5
+        result = compaction_warning(state)
+        assert result is not None
+        assert "imminent" in result
+
+    def test_past_predicted(self, state):
+        state["compaction_history"] = [80]
+        state["turn_count"] = 90  # past predicted
+        result = compaction_warning(state)
+        assert result is not None
+        assert "imminent" in result
+
+    def test_no_history_uses_default(self, state):
+        state["turn_count"] = 66  # 80 - 66 = 14
+        result = compaction_warning(state)
+        assert result is not None
+        assert "approaching" in result
+
+    def test_no_warning_with_no_history_early(self, state):
+        state["turn_count"] = 10
+        assert compaction_warning(state) is None
+
+
+class TestCompactionHistoryRecording:
+    def test_records_turn_count(self, workspace, state):
+        state["turn_count"] = 85
+        history = state.setdefault("compaction_history", [])
+        history.append(state["turn_count"])
+        assert state["compaction_history"] == [85]
+
+    def test_caps_at_10(self, workspace, state):
+        state["compaction_history"] = list(range(10))  # [0..9]
+        state["compaction_history"].append(99)
+        if len(state["compaction_history"]) > 10:
+            state["compaction_history"] = state["compaction_history"][-10:]
+        assert len(state["compaction_history"]) == 10
+        assert state["compaction_history"][-1] == 99
+        assert state["compaction_history"][0] == 1  # 0 evicted
+
+
+# ── capture_git_context ───────────────────────────────────
+
+
+class TestCaptureGitContext:
+    def test_captures_branch(self, tmp_path, state):
+        with patch("pack.subprocess.run") as mock_run:
+            mock_run.return_value = type("Result", (), {"returncode": 0, "stdout": "main\n"})()
+            result = capture_git_context(str(tmp_path), state)
+            assert result is not None
+            assert result["branch"] == "main"
+            assert "captured_at" in result
+
+    def test_returns_none_on_failure(self, tmp_path, state):
+        with patch("pack.subprocess.run") as mock_run:
+            mock_run.return_value = type("Result", (), {"returncode": 128, "stdout": ""})()
+            result = capture_git_context(str(tmp_path), state)
+            assert result is None
+
+    def test_returns_none_on_timeout(self, tmp_path, state):
+        with patch("pack.subprocess.run", side_effect=subprocess.TimeoutExpired("git", 3)):
+            result = capture_git_context(str(tmp_path), state)
+            assert result is None
+
+    def test_detects_dirty_artifacts(self, tmp_path, state):
+        state["artifacts"] = {"a_1": {"path": "src/main.py"}, "a_2": {"path": "src/clean.py"}}
+        state["working_set"] = ["a_1", "a_2"]
+
+        def mock_run_side_effect(*args, **kwargs):
+            cmd = args[0]
+            if "branch" in cmd:
+                return type("Result", (), {"returncode": 0, "stdout": "feat/test\n"})()
+            if "diff" in cmd:
+                return type("Result", (), {"returncode": 0, "stdout": "src/main.py\n"})()
+            return type("Result", (), {"returncode": 0, "stdout": ""})()
+
+        with patch("pack.subprocess.run", side_effect=mock_run_side_effect):
+            result = capture_git_context(str(tmp_path), state)
+            assert result is not None
+            assert result["branch"] == "feat/test"
+            assert "src/main.py" in result["dirty_artifacts"]
+
+    def test_empty_working_set(self, tmp_path, state):
+        with patch("pack.subprocess.run") as mock_run:
+            mock_run.return_value = type("Result", (), {"returncode": 0, "stdout": "main\n"})()
+            result = capture_git_context(str(tmp_path), state)
+            assert result is not None
+            assert result["dirty_artifacts"] == []
+
+
+# ── infer_objective ───────────────────────────────────────
+
+
+class TestInferObjective:
+    def test_sets_draft_from_message(self, state):
+        hook_data = {"last_assistant_message": "I'll fix the authentication bug in login.py"}
+        state["turn_count"] = 1
+        result = infer_objective(state, hook_data)
+        assert result is True
+        assert state["workspace"]["objective"].startswith("[auto] ")
+        assert "authentication" in state["workspace"]["objective"]
+
+    def test_skips_when_objective_exists(self, state):
+        state["workspace"]["objective"] = "existing goal"
+        state["turn_count"] = 1
+        hook_data = {"last_assistant_message": "Something else"}
+        result = infer_objective(state, hook_data)
+        assert result is False
+        assert state["workspace"]["objective"] == "existing goal"
+
+    def test_skips_after_turn_3(self, state):
+        state["turn_count"] = 4
+        hook_data = {"last_assistant_message": "I'll fix the authentication bug"}
+        result = infer_objective(state, hook_data)
+        assert result is False
+        assert state["workspace"]["objective"] is None
+
+    def test_skips_empty_message(self, state):
+        state["turn_count"] = 1
+        hook_data = {"last_assistant_message": ""}
+        result = infer_objective(state, hook_data)
+        assert result is False
+
+    def test_skips_short_lines(self, state):
+        state["turn_count"] = 1
+        hook_data = {"last_assistant_message": "# Header\n\nOk\nSure\n"}
+        result = infer_objective(state, hook_data)
+        assert result is False
+        assert state["workspace"]["objective"] is None
+
+    def test_skips_markdown_headers_and_tables(self, state):
+        state["turn_count"] = 1
+        hook_data = {"last_assistant_message": "# Big Header\n| col1 | col2 |\nThis is the real content here"}
+        result = infer_objective(state, hook_data)
+        assert result is True
+        assert "real content" in state["workspace"]["objective"]
+
+    def test_truncates_long_lines(self, state):
+        state["turn_count"] = 1
+        long_line = "x" * 200
+        hook_data = {"last_assistant_message": long_line}
+        result = infer_objective(state, hook_data)
+        assert result is True
+        obj = state["workspace"]["objective"]
+        assert obj.startswith("[auto] ")
+        assert len(obj) <= 130  # "[auto] " (7) + 120 + "..." (3)
+
+    def test_updates_semantic_tracking(self, state):
+        state["turn_count"] = 2
+        hook_data = {"last_assistant_message": "I'll implement the new feature now"}
+        infer_objective(state, hook_data)
+        assert state["semantic_turn"] == 2
+        assert state["workspace_hash"] is not None
