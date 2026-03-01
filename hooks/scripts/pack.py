@@ -8,12 +8,13 @@ Updates:
   - Increments turn_count
 """
 
+import json
 import sys
 from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from init_workspace import ensure_workspace, load_state, save_state, read_hook_stdin
+from init_workspace import ensure_workspace, load_state, read_hook_stdin, hash_workspace
 
 try:
     from entire_bridge import detect_entire, write_relay_context
@@ -50,6 +51,48 @@ def rebuild_index(ws: Path, state: dict):
         )
     lines += ["", "---", "", "_Auto-updated by workspace hooks._", ""]
     (ws / "INDEX.md").write_text("\n".join(lines))
+
+
+STALENESS_MILD = 6    # turns before mild nudge
+STALENESS_LOUD = 16   # turns before strong warning
+
+
+def staleness_warning(state: dict) -> list[str]:
+    """Generate dynamic staleness warnings based on turns since last semantic update."""
+    current_turn = state.get("turn_count", 0)
+    semantic_turn = state.get("semantic_turn", 0)
+    turns_stale = max(0, current_turn - semantic_turn)
+    wk = state.get("workspace", {})
+    has_artifacts = len(state.get("artifacts", {})) > 0
+
+    lines = []
+
+    # Special case: artifacts exist but no objective set
+    if has_artifacts and not wk.get("objective"):
+        lines.append(
+            f"**WARNING:** {len(state['artifacts'])} artifacts tracked but no objective set. "
+            "Run `/relay sync` or `/relay objective <goal>`."
+        )
+
+    if turns_stale >= STALENESS_LOUD:
+        lines.append(
+            f"**WARNING: Workspace state is {turns_stale} turns stale.** "
+            "Objective, next_actions, and open_questions may not reflect reality. "
+            "Run `/relay sync` now."
+        )
+    elif turns_stale >= STALENESS_MILD:
+        lines.append(
+            f"**Note:** Workspace state last updated {turns_stale} turns ago. "
+            "Consider running `/relay sync` to keep it current."
+        )
+    else:
+        lines.append(
+            "Hooks auto-track file artifacts, but objective, next_actions, "
+            "open_questions, and hypothesis are YOUR responsibility. "
+            "Update STATE.json when goals change, phases shift, or compaction is near."
+        )
+
+    return lines
 
 
 def rebuild_exec_packet(ws: Path, state: dict):
@@ -104,9 +147,9 @@ def rebuild_exec_packet(ws: Path, state: dict):
         "",
         "---",
         "",
-        "**Reminder:** Hooks auto-track file artifacts, but objective, next_actions,",
-        "open_questions, and hypothesis are YOUR responsibility. Update STATE.json",
-        "when goals change, phases shift, or compaction is near. Use `/relay sync`.",
+    ]
+    lines += staleness_warning(state)
+    lines += [
         "",
         f"_Auto-updated by workspace hooks. Last pack: {now}._",
         "",
@@ -137,7 +180,7 @@ def cleanup_stale_artifacts(cwd: str, state: dict):
 
 def append_tasklog(ws: Path, state: dict, hook_data: dict):
     """Append a turn summary to TASKLOG.md, pruning old entries beyond the cap."""
-    turn = state.get("turn_count", 0) + 1
+    turn = state.get("turn_count", 0)
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     wk = state.get("workspace", {})
     n_artifacts = len(state.get("artifacts", {}))
@@ -156,11 +199,15 @@ def append_tasklog(ws: Path, state: dict, hook_data: dict):
                     summary_line += "..."
                 break
 
+    semantic_turn = state.get("semantic_turn", 0)
+    turns_stale = max(0, turn - semantic_turn)
+
     entry = [
         f"\n## Turn {turn} — {now}",
         "",
         f"- **Status:** {wk.get('status', 'unknown')}",
         f"- **Artifacts:** {n_artifacts} total, {n_working} in working set",
+        f"- **Semantic staleness:** {turns_stale} turns",
     ]
     if summary_line:
         entry.append(f"- **Context:** {summary_line}")
@@ -203,23 +250,46 @@ def main():
         ws = ensure_workspace(cwd)
         state = load_state(ws)
 
-        # Skip if nothing changed since last pack
-        if state.get("last_updated") and state.get("last_pack_turn"):
-            if state["last_updated"] <= state["last_pack_turn"]:
-                sys.exit(0)
+        # Detect semantic state changes via workspace hash (must run BEFORE
+        # skip check — agent may have edited STATE.json directly, which
+        # doesn't trigger post_tool_use and therefore doesn't bump last_updated)
+        current_hash = hash_workspace(state)
+        stored_hash = state.get("workspace_hash")
+        workspace_changed = (stored_hash is None) or (current_hash != stored_hash)
+
+        # Skip if nothing changed since last pack AND workspace unchanged.
+        # Note: we compare last_updated against last_pack_turn. These are set
+        # to the same value at the end of each pack (see below), so this check
+        # only passes when post_tool_use.py called save_state() in between,
+        # bumping last_updated ahead of last_pack_turn.
+        if not workspace_changed:
+            if state.get("last_updated") and state.get("last_pack_turn"):
+                if state["last_updated"] <= state["last_pack_turn"]:
+                    sys.exit(0)
+
+        # Update semantic tracking
+        if workspace_changed:
+            state["last_semantic_update"] = datetime.now().isoformat()
+            state["semantic_turn"] = state.get("turn_count", 0) + 1
+            state["workspace_hash"] = current_hash
 
         # Remove artifacts whose files no longer exist
         cleanup_stale_artifacts(cwd, state)
+
+        # Bump turn count before building derived files so staleness calc is current
+        state["turn_count"] = state.get("turn_count", 0) + 1
 
         rebuild_index(ws, state)
         rebuild_exec_packet(ws, state)
         append_tasklog(ws, state, hook_data)
 
-        # Bump turn count
-        state["turn_count"] = state.get("turn_count", 0) + 1
-        state["last_pack_turn"] = datetime.now().isoformat()
-
-        save_state(ws, state)
+        # Set last_updated and last_pack_turn to the SAME timestamp so the
+        # skip guard works: next turn, if post_tool_use doesn't fire (bumping
+        # last_updated ahead), last_updated == last_pack_turn → skip.
+        now = datetime.now().isoformat()
+        state["last_updated"] = now
+        state["last_pack_turn"] = now
+        (ws / "STATE.json").write_text(json.dumps(state, indent=2) + "\n")
 
         if detect_entire(cwd):
             session_id = hook_data.get("session_id", "")

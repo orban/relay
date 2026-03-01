@@ -81,11 +81,24 @@ def build_reload_snippet(state: dict) -> str:
         "Read `.agent-workspace/STATE.json` for full state.",
         "Read `.agent-workspace/EXEC_PACKET.md` for narrative context.",
         "Read `.agent-workspace/TASKLOG.md` for history.",
-        "",
-        "**Important:** The fields above (objective, next_actions, open_questions, hypothesis)",
-        "may be stale if they weren't updated before compaction. After resuming, verify they",
-        "still reflect reality and update STATE.json if not. Use `/relay sync` for a guided update.",
     ]
+
+    # Add staleness info
+    current_turn = state.get("turn_count", 0)
+    semantic_turn = state.get("semantic_turn", 0)
+    turns_stale = max(0, current_turn - semantic_turn)
+    if turns_stale > 5:
+        lines += [
+            "",
+            f"**WARNING: Workspace state was {turns_stale} turns stale at compaction time.**",
+            "The fields above likely do NOT reflect reality. Run `/relay sync` immediately.",
+        ]
+    else:
+        lines += [
+            "",
+            "**Important:** Verify the fields above still reflect reality after resuming.",
+            "Update STATE.json if not. Use `/relay sync` for a guided update.",
+        ]
     return "\n".join(lines) + "\n"
 
 

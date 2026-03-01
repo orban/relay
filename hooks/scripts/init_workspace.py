@@ -4,6 +4,8 @@ Every hook script imports this and calls ensure_workspace(cwd) to get the
 workspace path. The directory structure is created on first use.
 """
 
+import copy
+import hashlib
 import json
 from datetime import datetime
 from pathlib import Path
@@ -14,6 +16,9 @@ INITIAL_STATE = {
     "version": "1.0.0",
     "last_updated": None,
     "last_pack_turn": None,
+    "last_semantic_update": None,
+    "semantic_turn": 0,
+    "workspace_hash": None,
     "workspace": {
         "objective": None,
         "hypothesis": None,
@@ -112,12 +117,19 @@ def load_state(ws: Path) -> dict:
     state_file = ws / "STATE.json"
     if state_file.exists():
         return json.loads(state_file.read_text())
-    return dict(INITIAL_STATE)
+    return copy.deepcopy(INITIAL_STATE)
 
 
 def save_state(ws: Path, state: dict):
     state["last_updated"] = datetime.now().isoformat()
     (ws / "STATE.json").write_text(json.dumps(state, indent=2) + "\n")
+
+
+def hash_workspace(state: dict) -> str:
+    """Deterministic hash of workspace semantic fields."""
+    ws = state.get("workspace", {})
+    canonical = json.dumps(ws, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()[:16]
 
 
 def read_hook_stdin() -> dict:
