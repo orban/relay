@@ -31,7 +31,7 @@ from pack import (
     staleness_warning,
 )
 from nudge import build_nudge_message
-from pre_compact import build_reload_snippet, build_summary, extract_recent_tasklog, mark_staleness_at_compaction
+from pre_compact import build_reload_snippet, build_summary, extract_recent_tasklog, mark_staleness_at_compaction, build_file_snapshots
 
 
 # ── Fixtures ──────────────────────────────────────────────
@@ -583,3 +583,48 @@ class TestNudgeEdgeCases:
         state["turn_count"] = 2
         state["semantic_turn"] = 10
         assert build_nudge_message(state) is None
+
+
+class TestBuildFileSnapshots:
+    def test_empty_working_set(self, tmp_path, state):
+        result = build_file_snapshots(str(tmp_path), state)
+        assert result == ""
+
+    def test_captures_first_lines(self, tmp_path, state):
+        (tmp_path / "main.py").write_text("line1\nline2\nline3\nline4\nline5\n")
+        state["artifacts"] = {"a_1": {"path": "main.py", "kind": "code"}}
+        state["working_set"] = ["a_1"]
+
+        result = build_file_snapshots(str(tmp_path), state)
+        assert "main.py" in result
+        assert "line1" in result
+        assert "line5" in result
+
+    def test_skips_missing_files(self, tmp_path, state):
+        state["artifacts"] = {"a_1": {"path": "gone.py", "kind": "code"}}
+        state["working_set"] = ["a_1"]
+
+        result = build_file_snapshots(str(tmp_path), state)
+        assert "gone.py" in result
+        assert "not found" in result.lower() or result.count("```") == 0
+
+    def test_caps_total_size(self, tmp_path, state):
+        big_content = "x" * 500 + "\n"
+        for i in range(10):
+            (tmp_path / f"file{i}.py").write_text(big_content * 20)
+            state["artifacts"][f"a_{i}"] = {"path": f"file{i}.py", "kind": "code"}
+            state["working_set"].append(f"a_{i}")
+
+        result = build_file_snapshots(str(tmp_path), state, max_bytes=2048)
+        assert len(result.encode()) <= 2048 + 200  # allow some header overhead
+
+    def test_truncates_long_lines(self, tmp_path, state):
+        long_line = "x" * 300 + "\n"
+        (tmp_path / "wide.py").write_text(long_line * 5)
+        state["artifacts"] = {"a_1": {"path": "wide.py", "kind": "code"}}
+        state["working_set"] = ["a_1"]
+
+        result = build_file_snapshots(str(tmp_path), state)
+        # No single line should be longer than ~120 chars + truncation marker
+        for line in result.split("\n"):
+            assert len(line) < 200

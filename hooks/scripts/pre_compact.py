@@ -59,6 +59,63 @@ def mark_staleness_at_compaction(state: dict):
     state["stale_at_compaction"] = turns_stale > STALE_AT_COMPACTION_THRESHOLD
 
 
+SNAPSHOT_MAX_LINES = 10
+SNAPSHOT_MAX_BYTES = 2048
+SNAPSHOT_LINE_CAP = 120
+
+
+def build_file_snapshots(cwd: str, state: dict, max_bytes: int = SNAPSHOT_MAX_BYTES) -> str:
+    """Build a markdown string with first N lines of each working set file."""
+    artifacts = state.get("artifacts", {})
+    working = state.get("working_set", [])
+    if not working:
+        return ""
+
+    lines = ["# File Snapshots", "", "> First lines of working set files at compaction time.", ""]
+    total_bytes = 0
+
+    for aid in working:
+        art = artifacts.get(aid, {})
+        path = art.get("path", "?")
+        full = Path(cwd) / path if not Path(path).is_absolute() else Path(path)
+
+        header = f"## `{path}` ({art.get('kind', '?')})"
+        lines.append(header)
+        lines.append("")
+
+        if not full.exists():
+            lines.append("_File not found on disk._")
+            lines.append("")
+            continue
+
+        try:
+            file_lines = full.read_text(errors="replace").split("\n")[:SNAPSHOT_MAX_LINES]
+            snippet = []
+            for fl in file_lines:
+                if len(fl) > SNAPSHOT_LINE_CAP:
+                    fl = fl[:SNAPSHOT_LINE_CAP] + "..."
+                snippet.append(fl)
+            block = "\n".join(snippet)
+
+            # Check size cap
+            block_bytes = len(block.encode())
+            if total_bytes + block_bytes > max_bytes:
+                lines.append("_Skipped: snapshot size limit reached._")
+                lines.append("")
+                break
+
+            total_bytes += block_bytes
+            lines.append("```")
+            lines.append(block)
+            lines.append("```")
+            lines.append("")
+        except Exception:
+            lines.append("_Could not read file._")
+            lines.append("")
+
+    return "\n".join(lines)
+
+
 def build_reload_snippet(state: dict, ws: Path | None = None) -> str:
     """Build a minimal markdown snippet the agent can read after compaction."""
     wk = state.get("workspace", {})
@@ -107,6 +164,15 @@ def build_reload_snippet(state: dict, ws: Path | None = None) -> str:
         history = extract_recent_tasklog(ws)
         if history:
             lines += ["", "## Recent History", "", history]
+
+    # Reference file snapshots if workspace is available
+    if ws is not None and (ws / "derived" / "file_snapshots.md").exists():
+        lines += [
+            "",
+            "## File Snapshots",
+            "",
+            "See `.agent-workspace/derived/file_snapshots.md` for first lines of working set files.",
+        ]
 
     lines += [
         "",
@@ -179,6 +245,11 @@ def main():
 
         # Bump compaction count
         state["compaction_count"] = state.get("compaction_count", 0) + 1
+
+        # Write file snapshots
+        snapshots = build_file_snapshots(cwd, state)
+        if snapshots:
+            (ws / "derived" / "file_snapshots.md").write_text(snapshots)
 
         # Write reload snippet
         reload_content = build_reload_snippet(state, ws=ws)
