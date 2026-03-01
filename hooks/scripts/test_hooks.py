@@ -1,0 +1,347 @@
+"""Tests for relay hook scripts."""
+
+import copy
+from pathlib import Path
+
+import pytest
+
+# Make hook scripts importable
+import sys
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from init_workspace import (
+    INITIAL_STATE,
+    ensure_workspace,
+    hash_workspace,
+    load_state,
+    save_state,
+)
+from pack import (
+    STALENESS_LOUD,
+    STALENESS_MILD,
+    append_tasklog,
+    cleanup_stale_artifacts,
+    prune_tasklog,
+    rebuild_exec_packet,
+    rebuild_index,
+    staleness_warning,
+)
+from pre_compact import build_reload_snippet, build_summary
+
+
+# ── Fixtures ──────────────────────────────────────────────
+
+
+@pytest.fixture
+def state():
+    return copy.deepcopy(INITIAL_STATE)
+
+
+@pytest.fixture
+def workspace(tmp_path):
+    ws = ensure_workspace(str(tmp_path))
+    return ws
+
+
+# ── hash_workspace ────────────────────────────────────────
+
+
+class TestHashWorkspace:
+    def test_deterministic(self, state):
+        h1 = hash_workspace(state)
+        h2 = hash_workspace(state)
+        assert h1 == h2
+
+    def test_changes_on_objective(self, state):
+        h1 = hash_workspace(state)
+        state["workspace"]["objective"] = "fix the bug"
+        h2 = hash_workspace(state)
+        assert h1 != h2
+
+    def test_changes_on_next_actions(self, state):
+        h1 = hash_workspace(state)
+        state["workspace"]["next_actions"] = ["step 1", "step 2"]
+        h2 = hash_workspace(state)
+        assert h1 != h2
+
+    def test_ignores_non_workspace_fields(self, state):
+        h1 = hash_workspace(state)
+        state["turn_count"] = 99
+        state["artifacts"]["a_1234"] = {"path": "foo.py"}
+        h2 = hash_workspace(state)
+        assert h1 == h2
+
+    def test_length(self, state):
+        h = hash_workspace(state)
+        assert len(h) == 16
+
+
+# ── staleness_warning ─────────────────────────────────────
+
+
+class TestStalenessWarning:
+    def test_fresh_state(self, state):
+        state["turn_count"] = 3
+        state["semantic_turn"] = 3
+        lines = staleness_warning(state)
+        assert len(lines) == 1
+        assert "YOUR responsibility" in lines[0]
+
+    def test_mild_threshold(self, state):
+        state["turn_count"] = STALENESS_MILD + 1
+        state["semantic_turn"] = 1
+        lines = staleness_warning(state)
+        assert any("turns ago" in l for l in lines)
+
+    def test_loud_threshold(self, state):
+        state["turn_count"] = STALENESS_LOUD + 5
+        state["semantic_turn"] = 5
+        lines = staleness_warning(state)
+        assert any("turns stale" in l for l in lines)
+
+    def test_no_objective_with_artifacts(self, state):
+        state["turn_count"] = 1
+        state["semantic_turn"] = 1
+        state["artifacts"] = {"a_1": {"path": "foo.py"}, "a_2": {"path": "bar.py"}}
+        lines = staleness_warning(state)
+        assert any("2 artifacts tracked but no objective" in l for l in lines)
+
+    def test_no_warning_with_objective(self, state):
+        state["turn_count"] = 1
+        state["semantic_turn"] = 1
+        state["workspace"]["objective"] = "build the thing"
+        state["artifacts"] = {"a_1": {"path": "foo.py"}}
+        lines = staleness_warning(state)
+        assert not any("no objective" in l for l in lines)
+
+    def test_negative_staleness_clamped(self, state):
+        state["turn_count"] = 2
+        state["semantic_turn"] = 10  # corrupted: ahead of turn_count
+        lines = staleness_warning(state)
+        # Should not contain negative numbers
+        assert not any("-" in l and "turns" in l for l in lines)
+
+
+# ── cleanup_stale_artifacts ───────────────────────────────
+
+
+class TestCleanupStaleArtifacts:
+    def test_removes_missing_files(self, tmp_path, state):
+        state["artifacts"] = {
+            "a_1": {"path": "exists.py"},
+            "a_2": {"path": "gone.py"},
+        }
+        state["working_set"] = ["a_1", "a_2"]
+        (tmp_path / "exists.py").write_text("x")
+        # gone.py doesn't exist
+
+        removed = cleanup_stale_artifacts(str(tmp_path), state)
+        assert removed is True
+        assert "a_1" in state["artifacts"]
+        assert "a_2" not in state["artifacts"]
+        assert "a_2" not in state["working_set"]
+        assert "a_1" in state["working_set"]
+
+    def test_keeps_all_when_present(self, tmp_path, state):
+        state["artifacts"] = {"a_1": {"path": "here.py"}}
+        state["working_set"] = ["a_1"]
+        (tmp_path / "here.py").write_text("x")
+
+        removed = cleanup_stale_artifacts(str(tmp_path), state)
+        assert removed is False
+        assert "a_1" in state["artifacts"]
+
+    def test_empty_artifacts(self, tmp_path, state):
+        removed = cleanup_stale_artifacts(str(tmp_path), state)
+        assert removed is False
+
+
+# ── rebuild_index ─────────────────────────────────────────
+
+
+class TestRebuildIndex:
+    def test_empty_artifacts(self, workspace, state):
+        rebuild_index(workspace, state)
+        content = (workspace / "INDEX.md").read_text()
+        assert "# Artifact Index" in content
+        assert "Auto-updated" in content
+
+    def test_with_artifacts(self, workspace, state):
+        state["artifacts"] = {
+            "a_abc": {
+                "kind": "code",
+                "path": "src/main.py",
+                "tags": ["core"],
+                "parent": None,
+                "provenance": {"created": "2026-02-28T10:00:00"},
+                "last_modified": "2026-02-28T10:00:00",
+            }
+        }
+        rebuild_index(workspace, state)
+        content = (workspace / "INDEX.md").read_text()
+        assert "a_abc" in content
+        assert "code" in content
+        assert "src/main.py" in content
+        assert "core" in content
+
+
+# ── rebuild_exec_packet ───────────────────────────────────
+
+
+class TestRebuildExecPacket:
+    def test_default_state(self, workspace, state):
+        rebuild_exec_packet(workspace, state)
+        content = (workspace / "EXEC_PACKET.md").read_text()
+        assert "_Not set._" in content
+        assert "YOUR responsibility" in content
+
+    def test_with_objective(self, workspace, state):
+        state["workspace"]["objective"] = "ship the feature"
+        state["semantic_turn"] = 1
+        state["turn_count"] = 1
+        rebuild_exec_packet(workspace, state)
+        content = (workspace / "EXEC_PACKET.md").read_text()
+        assert "ship the feature" in content
+
+    def test_stale_warning_in_packet(self, workspace, state):
+        state["turn_count"] = 20
+        state["semantic_turn"] = 1
+        rebuild_exec_packet(workspace, state)
+        content = (workspace / "EXEC_PACKET.md").read_text()
+        assert "19 turns stale" in content
+
+
+# ── append_tasklog / prune_tasklog ────────────────────────
+
+
+class TestTasklog:
+    def test_append_creates_entry(self, workspace, state):
+        state["turn_count"] = 5
+        state["semantic_turn"] = 3
+        state["workspace"]["status"] = "in_progress"
+        append_tasklog(workspace, state, {})
+        content = (workspace / "TASKLOG.md").read_text()
+        assert "Turn 5" in content
+        assert "in_progress" in content
+        assert "**Semantic staleness:** 2 turns" in content
+
+    def test_append_with_context(self, workspace, state):
+        state["turn_count"] = 1
+        hook_data = {"last_assistant_message": "I fixed the bug in auth.py"}
+        append_tasklog(workspace, state, hook_data)
+        content = (workspace / "TASKLOG.md").read_text()
+        assert "I fixed the bug" in content
+
+    def test_append_truncates_long_context(self, workspace, state):
+        state["turn_count"] = 1
+        long_msg = "x" * 200
+        append_tasklog(workspace, state, {"last_assistant_message": long_msg})
+        content = (workspace / "TASKLOG.md").read_text()
+        assert "..." in content
+
+    def test_prune_keeps_max(self, workspace):
+        tasklog = workspace / "TASKLOG.md"
+        lines = ["# Task Log\n\n---\n"]
+        for i in range(60):
+            lines.append(f"\n## Turn {i}\n\n- entry {i}\n")
+        tasklog.write_text("".join(lines))
+
+        prune_tasklog(tasklog)
+        content = tasklog.read_text()
+        assert "Turn 59" in content
+        assert "Turn 10" in content
+        assert "Turn 9" not in content
+
+
+# ── build_reload_snippet ──────────────────────────────────
+
+
+class TestBuildReloadSnippet:
+    def test_default_state(self, state):
+        state["compaction_count"] = 1
+        snippet = build_reload_snippet(state)
+        assert "Compaction #1" in snippet
+        assert "_Not set._" in snippet
+
+    def test_with_objective(self, state):
+        state["workspace"]["objective"] = "deploy v2"
+        snippet = build_reload_snippet(state)
+        assert "deploy v2" in snippet
+
+    def test_stale_warning(self, state):
+        state["turn_count"] = 15
+        state["semantic_turn"] = 2
+        snippet = build_reload_snippet(state)
+        assert "13 turns stale" in snippet
+
+    def test_fresh_state_no_stale_warning(self, state):
+        state["turn_count"] = 3
+        state["semantic_turn"] = 2
+        snippet = build_reload_snippet(state)
+        assert "Verify the fields above" in snippet
+        assert "turns stale" not in snippet
+
+
+# ── build_summary ─────────────────────────────────────────
+
+
+class TestBuildSummary:
+    def test_includes_metadata(self, state):
+        state["turn_count"] = 10
+        state["workspace"]["objective"] = "test goal"
+        summary = build_summary(state, "auto")
+        assert "Turn count:" in summary
+        assert "10" in summary
+        assert "test goal" in summary
+        assert "auto" in summary
+
+
+# ── ensure_workspace / load_state / save_state ────────────
+
+
+class TestWorkspaceIO:
+    def test_ensure_creates_structure(self, tmp_path):
+        ws = ensure_workspace(str(tmp_path))
+        assert (ws / "STATE.json").exists()
+        assert (ws / "EXEC_PACKET.md").exists()
+        assert (ws / "INDEX.md").exists()
+        assert (ws / "TASKLOG.md").exists()
+        assert (ws / "artifacts").is_dir()
+        assert (ws / "summaries").is_dir()
+        assert (ws / "derived").is_dir()
+
+    def test_ensure_idempotent(self, tmp_path):
+        ws1 = ensure_workspace(str(tmp_path))
+        ws2 = ensure_workspace(str(tmp_path))
+        assert ws1 == ws2
+
+    def test_load_state_returns_initial(self, workspace):
+        state = load_state(workspace)
+        assert state["version"] == "1.0.0"
+        assert state["turn_count"] == 0
+        assert state["workspace"]["objective"] is None
+
+    def test_load_state_fallback_is_deep_copy(self, tmp_path):
+        # Simulate missing STATE.json
+        ws = tmp_path / ".agent-workspace"
+        ws.mkdir()
+        s1 = load_state(ws)
+        s2 = load_state(ws)
+        s1["workspace"]["next_actions"].append("x")
+        assert "x" not in s2["workspace"]["next_actions"]
+
+    def test_save_sets_last_updated(self, workspace, state):
+        assert state["last_updated"] is None
+        save_state(workspace, state)
+        assert state["last_updated"] is not None
+        reloaded = load_state(workspace)
+        assert reloaded["last_updated"] == state["last_updated"]
+
+    def test_save_roundtrip(self, workspace, state):
+        state["workspace"]["objective"] = "test roundtrip"
+        state["turn_count"] = 42
+        save_state(workspace, state)
+        reloaded = load_state(workspace)
+        assert reloaded["workspace"]["objective"] == "test roundtrip"
+        assert reloaded["turn_count"] == 42
