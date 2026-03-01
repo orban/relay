@@ -48,6 +48,17 @@ def extract_recent_tasklog(ws: Path, max_entries: int = RELOAD_TASKLOG_ENTRIES) 
     return "\n## Turn ".join([""] + kept).strip()
 
 
+STALE_AT_COMPACTION_THRESHOLD = 3
+
+
+def mark_staleness_at_compaction(state: dict):
+    """Set stale_at_compaction flag based on current staleness."""
+    current_turn = state.get("turn_count", 0)
+    semantic_turn = state.get("semantic_turn", 0)
+    turns_stale = max(0, current_turn - semantic_turn)
+    state["stale_at_compaction"] = turns_stale > STALE_AT_COMPACTION_THRESHOLD
+
+
 def build_reload_snippet(state: dict, ws: Path | None = None) -> str:
     """Build a minimal markdown snippet the agent can read after compaction."""
     wk = state.get("workspace", {})
@@ -110,7 +121,15 @@ def build_reload_snippet(state: dict, ws: Path | None = None) -> str:
     current_turn = state.get("turn_count", 0)
     semantic_turn = state.get("semantic_turn", 0)
     turns_stale = max(0, current_turn - semantic_turn)
-    if turns_stale > 5:
+    stale_at_compaction = state.get("stale_at_compaction", False)
+    if stale_at_compaction:
+        lines += [
+            "",
+            f"**STATE WAS STALE AT COMPACTION ({turns_stale} turns).** "
+            "The fields above may NOT reflect reality.",
+            "Run `/relay sync` immediately to update workspace state.",
+        ]
+    elif turns_stale > 5:
         lines += [
             "",
             f"**WARNING: Workspace state was {turns_stale} turns stale at compaction time.**",
@@ -170,6 +189,7 @@ def main():
         summary = build_summary(state, trigger)
         (ws / "summaries" / f"pre_compact_{ts}.md").write_text(summary)
 
+        mark_staleness_at_compaction(state)
         save_state(ws, state)
 
         if detect_entire(cwd):

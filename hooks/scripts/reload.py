@@ -34,6 +34,25 @@ def main():
     try:
         content = reload_file.read_text().strip()
         if content:
+            # Check if state was stale at compaction
+            state_file = Path(cwd) / WORKSPACE_DIR / "STATE.json"
+            stale_flag = False
+            if state_file.exists():
+                try:
+                    import json as _json
+                    st = _json.loads(state_file.read_text())
+                    stale_flag = st.get("stale_at_compaction", False)
+                except Exception:
+                    pass
+
+            urgency = ""
+            if stale_flag:
+                urgency = (
+                    "\nURGENT: State was stale when compaction happened. "
+                    "The reload context above may be inaccurate. "
+                    "Run /relay sync NOW before doing anything else.\n"
+                )
+
             output = {
                 "hookSpecificOutput": {
                     "hookEventName": "SessionStart",
@@ -41,6 +60,7 @@ def main():
                         "=== WORKSPACE RELOAD (post-compaction) ===\n"
                         f"{content}\n"
                         "=== END RELOAD ===\n"
+                        f"{urgency}"
                         "Read .agent-workspace/STATE.json and .agent-workspace/EXEC_PACKET.md "
                         "for full context.\n"
                         "IMPORTANT: After resuming, verify that objective/next_actions/open_questions "
