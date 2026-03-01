@@ -531,13 +531,13 @@ class TestWriteRelayContext:
 
 
 class TestPreCompactStalenessFlag:
-    def test_stale_at_compaction_set_when_stale(self, workspace, state):
+    def test_stale_at_compaction_set_when_stale(self, state):
         state["turn_count"] = 10
         state["semantic_turn"] = 2
         mark_staleness_at_compaction(state)
         assert state["stale_at_compaction"] is True
 
-    def test_stale_at_compaction_not_set_when_fresh(self, workspace, state):
+    def test_stale_at_compaction_not_set_when_fresh(self, state):
         state["turn_count"] = 5
         state["semantic_turn"] = 4
         mark_staleness_at_compaction(state)

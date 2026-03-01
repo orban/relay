@@ -39,8 +39,7 @@ def main():
             stale_flag = False
             if state_file.exists():
                 try:
-                    import json as _json
-                    st = _json.loads(state_file.read_text())
+                    st = json.loads(state_file.read_text())
                     stale_flag = st.get("stale_at_compaction", False)
                 except Exception:
                     pass

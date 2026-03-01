@@ -252,6 +252,10 @@ def main():
         if snapshots:
             (ws / "derived" / "file_snapshots.md").write_text(snapshots)
 
+        # Mark staleness BEFORE building reload snippet so RELOAD.md
+        # reflects the current compaction's staleness, not the previous one.
+        mark_staleness_at_compaction(state)
+
         # Write reload snippet
         reload_content = build_reload_snippet(state, ws=ws)
         (ws / "derived" / "RELOAD.md").write_text(reload_content)
@@ -261,7 +265,6 @@ def main():
         summary = build_summary(state, trigger)
         (ws / "summaries" / f"pre_compact_{ts}.md").write_text(summary)
 
-        mark_staleness_at_compaction(state)
         save_state(ws, state)
 
         if detect_entire(cwd):
