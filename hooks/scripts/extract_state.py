@@ -57,11 +57,14 @@ def main():
     )
 
     try:
+        # Unset CLAUDECODE to allow nested claude --print invocation
+        env = {k: v for k, v in __import__("os").environ.items() if k != "CLAUDECODE"}
         result = subprocess.run(
-            ["claude", "--print", "-m", "haiku", prompt],
+            ["claude", "--print", "--model", "haiku", prompt],
             capture_output=True,
             text=True,
             timeout=TIMEOUT,
+            env=env,
         )
         if result.returncode != 0:
             sys.exit(1)

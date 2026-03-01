@@ -559,7 +559,10 @@ def main():
         # Note: last_updated and last_pack_turn are set to the same value at
         # the end of each pack (see below), so this check only passes when
         # another hook (post_tool_use, pre_compact) called save_state() in between.
-        if not workspace_changed and not artifacts_cleaned:
+        # NEVER skip on main Stop events — the assistant message may contain
+        # relay markers even when no file operations occurred.
+        is_main_stop = hook_data.get("hook_event_name") != "SubagentStop"
+        if not is_main_stop and not workspace_changed and not artifacts_cleaned:
             if state.get("last_updated") and state.get("last_pack_turn"):
                 if state["last_updated"] <= state["last_pack_turn"]:
                     sys.exit(0)
@@ -576,7 +579,6 @@ def main():
         # Parse and apply structured markers from assistant message.
         # Only from Stop events — SubagentStop carries the subagent's message,
         # which won't contain markers from the main conversation.
-        is_main_stop = hook_data.get("hook_event_name") != "SubagentStop"
         markers = {}
         markers_applied = False
         if is_main_stop:
