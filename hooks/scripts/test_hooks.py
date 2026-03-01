@@ -31,7 +31,7 @@ from pack import (
     staleness_warning,
 )
 from nudge import build_nudge_message
-from pre_compact import build_reload_snippet, build_summary, extract_recent_tasklog
+from pre_compact import build_reload_snippet, build_summary, extract_recent_tasklog, mark_staleness_at_compaction
 
 
 # ── Fixtures ──────────────────────────────────────────────
@@ -527,3 +527,59 @@ class TestWriteRelayContext:
         assert "_Not set._" in content
         assert "_None._" in content
         assert "_Empty._" in content
+
+
+class TestPreCompactStalenessFlag:
+    def test_stale_at_compaction_set_when_stale(self, workspace, state):
+        state["turn_count"] = 10
+        state["semantic_turn"] = 2
+        mark_staleness_at_compaction(state)
+        assert state["stale_at_compaction"] is True
+
+    def test_stale_at_compaction_not_set_when_fresh(self, workspace, state):
+        state["turn_count"] = 5
+        state["semantic_turn"] = 4
+        mark_staleness_at_compaction(state)
+        assert state.get("stale_at_compaction") is False
+
+    def test_reload_snippet_warns_when_stale_at_compaction(self, state):
+        state["stale_at_compaction"] = True
+        state["turn_count"] = 10
+        state["semantic_turn"] = 2
+        snippet = build_reload_snippet(state)
+        assert "STATE WAS STALE" in snippet or "stale at compaction" in snippet.lower()
+
+
+# ── Nudge edge cases ─────────────────────────────────────
+
+
+class TestNudgeEdgeCases:
+    def test_none_state(self):
+        assert build_nudge_message(None) is None
+
+    def test_zero_staleness_with_objective(self, state):
+        state["workspace"]["objective"] = "goal"
+        state["turn_count"] = 0
+        state["semantic_turn"] = 0
+        assert build_nudge_message(state) is None
+
+    def test_exactly_at_threshold(self, state):
+        state["workspace"]["objective"] = "goal"
+        state["turn_count"] = 5
+        state["semantic_turn"] = 0
+        # 5 == STALE_SESSION_THRESHOLD, needs to be > threshold
+        assert build_nudge_message(state) is None
+
+    def test_one_above_threshold(self, state):
+        state["workspace"]["objective"] = "goal"
+        state["turn_count"] = 6
+        state["semantic_turn"] = 0
+        result = build_nudge_message(state)
+        assert result is not None
+        assert "6 turns stale" in result
+
+    def test_negative_staleness_clamped(self, state):
+        state["workspace"]["objective"] = "goal"
+        state["turn_count"] = 2
+        state["semantic_turn"] = 10
+        assert build_nudge_message(state) is None
