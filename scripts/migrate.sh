@@ -6,6 +6,13 @@
 
 set -euo pipefail
 
+DRY_RUN=false
+if [[ "${1:-}" == "--dry-run" ]]; then
+    DRY_RUN=true
+    echo "(dry-run mode — no changes will be made)"
+    echo ""
+fi
+
 SETTINGS="$HOME/.claude/settings.json"
 CLAUDE_MD="$HOME/.claude/CLAUDE.md"
 HOOKS_DIR="$HOME/.claude/hooks/workspace"
@@ -17,6 +24,9 @@ echo ""
 # --- 1. Remove workspace hooks from settings.json ---
 
 if [ -f "$SETTINGS" ]; then
+    if $DRY_RUN; then
+        echo "  [dry-run] would process settings.json for workspace hook removal"
+    else
     # Use python3 (available on macOS) for safe JSON manipulation
     python3 - "$SETTINGS" <<'PYEOF'
 import json
@@ -106,6 +116,7 @@ if changed:
 else:
     print("  settings.json: no workspace hooks found (already clean)")
 PYEOF
+    fi
 else
     echo "  settings.json: not found at $SETTINGS"
 fi
@@ -113,6 +124,9 @@ fi
 # --- 2. Remove workspace recovery section from CLAUDE.md ---
 
 if [ -f "$CLAUDE_MD" ]; then
+    if $DRY_RUN; then
+        echo "  [dry-run] would process CLAUDE.md for workspace recovery section removal"
+    else
     # Remove the "# Workspace recovery after compaction" section
     python3 - "$CLAUDE_MD" <<'PYEOF'
 import sys
@@ -149,6 +163,7 @@ if marker in content:
 else:
     print("  CLAUDE.md: no workspace recovery section found (already clean)")
 PYEOF
+    fi
 else
     echo "  CLAUDE.md: not found at $CLAUDE_MD"
 fi
@@ -156,8 +171,16 @@ fi
 # --- 3. Remove old hook scripts ---
 
 if [ -d "$HOOKS_DIR" ]; then
-    rm -r "$HOOKS_DIR"
-    echo "  hooks/workspace/: removed directory"
+    if $DRY_RUN; then
+        echo "  [dry-run] would remove $HOOKS_DIR (with backup)"
+    else
+        BACKUP_DIR="/tmp/relay-migrate-backup/$(date +%Y%m%d_%H%M%S)"
+        mkdir -p "$BACKUP_DIR"
+        cp -r "$HOOKS_DIR" "$BACKUP_DIR/"
+        echo "  hooks/workspace/: backed up to $BACKUP_DIR"
+        rm -r "$HOOKS_DIR"
+        echo "  hooks/workspace/: removed directory"
+    fi
 else
     echo "  hooks/workspace/: not found (already clean)"
 fi
