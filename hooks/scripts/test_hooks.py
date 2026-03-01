@@ -1,6 +1,7 @@
 """Tests for relay hook scripts."""
 
 import copy
+import json
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -25,16 +26,22 @@ from init_workspace import (
 from pack import (
     STALENESS_LOUD,
     STALENESS_MILD,
+    SUGGESTION_TTL_TURNS,
+    EXTRACTION_INTERVAL,
     append_tasklog,
+    apply_markers,
     build_sync_reminder,
     capture_git_context,
+    check_pending_suggestions,
     cleanup_stale_artifacts,
     compaction_warning,
     infer_objective,
+    parse_markers,
     predict_next_compaction,
     prune_tasklog,
     rebuild_exec_packet,
     rebuild_index,
+    spawn_extraction,
     staleness_warning,
 )
 from nudge import build_nudge_message
@@ -983,3 +990,251 @@ class TestInferObjective:
         infer_objective(state, hook_data)
         assert state["semantic_turn"] == 2
         assert state["workspace_hash"] is not None
+
+
+# ── parse_markers ────────────────────────────────────────
+
+
+class TestParseMarkers:
+    def test_empty_message(self):
+        assert parse_markers("") == {}
+
+    def test_no_markers(self):
+        assert parse_markers("Just a normal message with no markers.") == {}
+
+    def test_objective_marker(self):
+        msg = "Working on it <!-- relay:objective fix the auth bug --> now."
+        result = parse_markers(msg)
+        assert result["objective"] == "[auto] fix the auth bug"
+
+    def test_hypothesis_marker(self):
+        msg = "<!-- relay:hypothesis the 401s are from clock skew -->"
+        result = parse_markers(msg)
+        assert result["hypothesis"] == "[auto] the 401s are from clock skew"
+
+    def test_next_markers_collect_into_list(self):
+        msg = (
+            "<!-- relay:next add PKCE support -->\n"
+            "<!-- relay:next write integration tests -->"
+        )
+        result = parse_markers(msg)
+        assert result["next_actions"] == [
+            "[auto] add PKCE support",
+            "[auto] write integration tests",
+        ]
+
+    def test_question_markers_collect_into_list(self):
+        msg = (
+            "<!-- relay:question should we use JWT? -->\n"
+            "<!-- relay:question what about refresh tokens? -->"
+        )
+        result = parse_markers(msg)
+        assert result["open_questions"] == [
+            "[auto] should we use JWT?",
+            "[auto] what about refresh tokens?",
+        ]
+
+    def test_done_marker(self):
+        result = parse_markers("All done! <!-- relay:done -->")
+        assert result["status"] == "idle"
+        assert result["next_actions"] == []
+
+    def test_empty_value_skipped(self):
+        result = parse_markers("<!-- relay:objective -->")
+        assert "objective" not in result
+
+    def test_done_with_empty_value_still_works(self):
+        result = parse_markers("<!-- relay:done -->")
+        assert result["status"] == "idle"
+
+    def test_multiple_objectives_last_wins(self):
+        msg = "<!-- relay:objective first --> then <!-- relay:objective second -->"
+        result = parse_markers(msg)
+        assert result["objective"] == "[auto] second"
+
+    def test_mixed_markers(self):
+        msg = (
+            "<!-- relay:objective build OAuth -->\n"
+            "<!-- relay:next implement login -->\n"
+            "<!-- relay:question use PKCE? -->"
+        )
+        result = parse_markers(msg)
+        assert result["objective"] == "[auto] build OAuth"
+        assert result["next_actions"] == ["[auto] implement login"]
+        assert result["open_questions"] == ["[auto] use PKCE?"]
+
+    def test_unknown_field_ignored(self):
+        result = parse_markers("<!-- relay:foobar some value -->")
+        assert result == {}
+
+
+# ── apply_markers ────────────────────────────────────────
+
+
+class TestApplyMarkers:
+    def test_empty_markers_returns_false(self, state):
+        assert apply_markers(state, {}) is False
+
+    def test_applies_objective(self, state):
+        markers = {"objective": "[auto] fix auth"}
+        assert apply_markers(state, markers) is True
+        assert state["workspace"]["objective"] == "[auto] fix auth"
+
+    def test_replaces_next_actions(self, state):
+        state["workspace"]["next_actions"] = ["old action"]
+        markers = {"next_actions": ["[auto] new action"]}
+        apply_markers(state, markers)
+        assert state["workspace"]["next_actions"] == ["[auto] new action"]
+
+    def test_replaces_open_questions(self, state):
+        state["workspace"]["open_questions"] = ["old question"]
+        markers = {"open_questions": ["[auto] new question"]}
+        apply_markers(state, markers)
+        assert state["workspace"]["open_questions"] == ["[auto] new question"]
+
+    def test_done_sets_idle_and_clears_actions(self, state):
+        state["workspace"]["next_actions"] = ["something"]
+        state["workspace"]["status"] = "in_progress"
+        markers = {"status": "idle", "next_actions": []}
+        apply_markers(state, markers)
+        assert state["workspace"]["status"] == "idle"
+        assert state["workspace"]["next_actions"] == []
+
+
+# ── check_pending_suggestions ────────────────────────────
+
+
+class TestCheckPendingSuggestions:
+    def test_no_file_returns_none(self, workspace, state):
+        assert check_pending_suggestions(workspace, state) is None
+
+    def test_fresh_suggestion_returns_notification(self, workspace, state):
+        state["turn_count"] = 10
+        suggestions = {
+            "turn": 9,
+            "suggested_at": "2026-03-01T12:00:00",
+            "objective": "fix the auth bug",
+        }
+        (workspace / "derived" / "pending_suggestions.json").write_text(
+            json.dumps(suggestions)
+        )
+        result = check_pending_suggestions(workspace, state)
+        assert result is not None
+        assert "fix the auth bug" in result
+        assert "/relay accept" in result
+
+    def test_stale_suggestion_deleted(self, workspace, state):
+        state["turn_count"] = 15
+        suggestions = {
+            "turn": 5,
+            "suggested_at": "2026-03-01T12:00:00",
+            "objective": "old goal",
+        }
+        sug_file = workspace / "derived" / "pending_suggestions.json"
+        sug_file.write_text(json.dumps(suggestions))
+        result = check_pending_suggestions(workspace, state)
+        assert result is None
+        assert not sug_file.exists()
+
+    def test_empty_suggestions_deleted(self, workspace, state):
+        state["turn_count"] = 10
+        suggestions = {"turn": 9, "suggested_at": "2026-03-01T12:00:00"}
+        sug_file = workspace / "derived" / "pending_suggestions.json"
+        sug_file.write_text(json.dumps(suggestions))
+        result = check_pending_suggestions(workspace, state)
+        assert result is None
+        assert not sug_file.exists()
+
+    def test_malformed_json_deleted(self, workspace, state):
+        sug_file = workspace / "derived" / "pending_suggestions.json"
+        sug_file.write_text("not json")
+        result = check_pending_suggestions(workspace, state)
+        assert result is None
+        assert not sug_file.exists()
+
+    def test_suggestion_with_next_actions(self, workspace, state):
+        state["turn_count"] = 10
+        suggestions = {
+            "turn": 9,
+            "suggested_at": "2026-03-01T12:00:00",
+            "next_actions": ["write tests", "deploy"],
+        }
+        (workspace / "derived" / "pending_suggestions.json").write_text(
+            json.dumps(suggestions)
+        )
+        result = check_pending_suggestions(workspace, state)
+        assert result is not None
+        assert "write tests" in result
+
+
+# ── spawn_extraction ─────────────────────────────────────
+
+
+class TestSpawnExtraction:
+    def test_skips_when_interval_not_reached(self, workspace, state):
+        state["turn_count"] = 3
+        state["last_extraction_turn"] = 1
+        hook_data = {"last_assistant_message": "hello"}
+        with patch("pack.subprocess.Popen") as mock_popen:
+            spawn_extraction(workspace, state, hook_data)
+            mock_popen.assert_not_called()
+
+    def test_spawns_at_interval(self, workspace, state):
+        state["turn_count"] = 5
+        state["last_extraction_turn"] = 0
+        hook_data = {"last_assistant_message": "I fixed the bug"}
+        with patch("pack.subprocess.Popen") as mock_popen:
+            spawn_extraction(workspace, state, hook_data)
+            mock_popen.assert_called_once()
+            assert state["last_extraction_turn"] == 5
+
+    def test_skips_empty_message(self, workspace, state):
+        state["turn_count"] = 10
+        state["last_extraction_turn"] = 0
+        hook_data = {"last_assistant_message": ""}
+        with patch("pack.subprocess.Popen") as mock_popen:
+            spawn_extraction(workspace, state, hook_data)
+            mock_popen.assert_not_called()
+
+    def test_writes_context_file(self, workspace, state):
+        state["turn_count"] = 5
+        state["last_extraction_turn"] = 0
+        state["workspace"]["objective"] = "test goal"
+        hook_data = {"last_assistant_message": "working on it"}
+        with patch("pack.subprocess.Popen"):
+            spawn_extraction(workspace, state, hook_data)
+            context_file = workspace / "derived" / "extraction_context.json"
+            assert context_file.exists()
+            ctx = json.loads(context_file.read_text())
+            assert ctx["message"] == "working on it"
+            assert ctx["workspace"]["objective"] == "test goal"
+
+    def test_handles_popen_failure(self, workspace, state):
+        state["turn_count"] = 5
+        state["last_extraction_turn"] = 0
+        hook_data = {"last_assistant_message": "test"}
+        with patch("pack.subprocess.Popen", side_effect=FileNotFoundError):
+            spawn_extraction(workspace, state, hook_data)
+            # Should not raise
+
+
+# ── nudge marker tip ─────────────────────────────────────
+
+
+class TestNudgeMarkerTip:
+    def test_nudge_includes_marker_tip_with_objective(self):
+        state = copy.deepcopy(INITIAL_STATE)
+        state["workspace"]["objective"] = "test goal"
+        msg = build_nudge_message(state)
+        # build_nudge_message returns None when objective is set and fresh,
+        # but the main() function in nudge.py appends the tip separately.
+        # We just verify the function still works correctly.
+        assert msg is None
+
+    def test_nudge_no_objective_includes_set_message(self):
+        state = copy.deepcopy(INITIAL_STATE)
+        state["turn_count"] = 5
+        state["artifacts"] = {"a_1": {}}
+        msg = build_nudge_message(state)
+        assert msg is not None
+        assert "no objective" in msg

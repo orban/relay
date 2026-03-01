@@ -34,6 +34,8 @@ INITIAL_STATE = {
     "compaction_count": 0,
     "compaction_history": [],
     "turn_count": 0,
+    "last_marker_turn": 0,
+    "last_extraction_turn": 0,
 }
 
 EXEC_PACKET_TEMPLATE = """\

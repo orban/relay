@@ -75,13 +75,22 @@ def main():
     try:
         state = load_state(ws)
         msg = build_nudge_message(state)
-        if msg is None:
-            sys.exit(0)
+
+        marker_tip = (
+            "Tip: Drop <!-- relay:objective your goal --> or "
+            "<!-- relay:next action item --> in your responses to auto-update "
+            "workspace state. Supported: objective, next, question, hypothesis, done."
+        )
+
+        if msg:
+            context = f"{msg}\n{marker_tip}"
+        else:
+            context = marker_tip
 
         output = {
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",
-                "additionalContext": msg,
+                "additionalContext": context,
             }
         }
         print(json.dumps(output))

@@ -9,6 +9,7 @@ Updates:
 """
 
 import json
+import re
 import subprocess
 import sys
 from datetime import datetime
@@ -383,6 +384,137 @@ def capture_git_context(cwd: str, state: dict) -> dict | None:
         return None
 
 
+MARKER_RE = re.compile(r"<!--\s*relay:(\w+)\s+(.*?)\s*-->")
+
+
+def parse_markers(message: str) -> dict:
+    """Extract relay markers from assistant message."""
+    if not message:
+        return {}
+    result = {}
+    nexts = []
+    questions = []
+    for match in MARKER_RE.finditer(message):
+        field, value = match.group(1), match.group(2).strip()
+        if not value and field != "done":
+            continue
+        if field == "next":
+            nexts.append(value)
+        elif field == "question":
+            questions.append(value)
+        elif field == "done":
+            result["status"] = "idle"
+            result["next_actions"] = []
+        elif field in ("objective", "hypothesis"):
+            result[field] = f"[auto] {value}"
+    if nexts:
+        result["next_actions"] = [f"[auto] {n}" for n in nexts]
+    if questions:
+        result["open_questions"] = [f"[auto] {q}" for q in questions]
+    return result
+
+
+def apply_markers(state: dict, markers: dict) -> bool:
+    """Apply parsed markers to workspace state. Returns True if any applied."""
+    if not markers:
+        return False
+    wk = state.setdefault("workspace", {})
+    for field in ("objective", "hypothesis"):
+        if field in markers:
+            wk[field] = markers[field]
+    if "next_actions" in markers:
+        wk["next_actions"] = markers["next_actions"]
+    if "open_questions" in markers:
+        wk["open_questions"] = markers["open_questions"]
+    if "status" in markers:
+        wk["status"] = markers["status"]
+    return True
+
+
+SUGGESTION_TTL_TURNS = 3
+EXTRACTION_INTERVAL = 5
+
+
+def check_pending_suggestions(ws: Path, state: dict) -> str | None:
+    """Check for pending LLM suggestions and return a notification string, or None."""
+    suggestions_file = ws / "derived" / "pending_suggestions.json"
+    if not suggestions_file.exists():
+        return None
+
+    try:
+        suggestions = json.loads(suggestions_file.read_text())
+    except (json.JSONDecodeError, OSError):
+        suggestions_file.unlink(missing_ok=True)
+        return None
+
+    suggested_turn = suggestions.get("turn", 0)
+    current_turn = state.get("turn_count", 0)
+
+    if current_turn - suggested_turn > SUGGESTION_TTL_TURNS:
+        suggestions_file.unlink(missing_ok=True)
+        return None
+
+    # Build a summary of what's suggested
+    fields = []
+    for field in ("objective", "next_actions", "open_questions", "hypothesis", "status"):
+        if field in suggestions and suggestions[field] is not None:
+            fields.append(field)
+
+    if not fields:
+        suggestions_file.unlink(missing_ok=True)
+        return None
+
+    parts = []
+    if "objective" in suggestions and suggestions["objective"]:
+        parts.append(f"objective: '{suggestions['objective']}'")
+    if "next_actions" in suggestions and suggestions["next_actions"]:
+        items = ", ".join(suggestions["next_actions"][:3])
+        parts.append(f"next: [{items}]")
+    if "open_questions" in suggestions and suggestions["open_questions"]:
+        items = ", ".join(suggestions["open_questions"][:2])
+        parts.append(f"questions: [{items}]")
+
+    summary = "; ".join(parts) if parts else ", ".join(fields)
+    return (
+        f"Relay suggestion (from turn {suggested_turn}): {summary}. "
+        "Run /relay accept to apply, or ignore (expires in "
+        f"{SUGGESTION_TTL_TURNS - (current_turn - suggested_turn)} turns)."
+    )
+
+
+def spawn_extraction(ws: Path, state: dict, hook_data: dict):
+    """Spawn background extraction process if conditions are met."""
+    current_turn = state.get("turn_count", 0)
+    last_extraction = state.get("last_extraction_turn", 0)
+
+    if current_turn - last_extraction < EXTRACTION_INTERVAL:
+        return
+
+    message = hook_data.get("last_assistant_message", "")
+    if not message:
+        return
+
+    # Write context for the background process
+    context = {
+        "message": message,
+        "workspace": state.get("workspace", {}),
+    }
+    context_file = ws / "derived" / "extraction_context.json"
+    output_file = ws / "derived" / "pending_suggestions.json"
+
+    try:
+        context_file.write_text(json.dumps(context, indent=2))
+        extractor = Path(__file__).parent / "extract_state.py"
+        subprocess.Popen(
+            ["python3", str(extractor), str(context_file), str(output_file), str(current_turn)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        state["last_extraction_turn"] = current_turn
+    except (OSError, FileNotFoundError):
+        pass
+
+
 def main():
     hook_data = read_hook_stdin()
     if not hook_data:
@@ -431,8 +563,18 @@ def main():
         # Bump turn count before building derived files so staleness calc is current
         state["turn_count"] = state.get("turn_count", 0) + 1
 
-        # Auto-infer objective from early assistant messages
-        infer_objective(state, hook_data)
+        # Parse and apply structured markers from assistant message
+        last_msg = hook_data.get("last_assistant_message", "")
+        markers = parse_markers(last_msg)
+        markers_applied = apply_markers(state, markers)
+        if markers_applied:
+            state["last_marker_turn"] = state["turn_count"]
+            state["workspace_hash"] = hash_workspace(state)
+            state["semantic_turn"] = state["turn_count"]
+
+        # Auto-infer objective from early assistant messages (only if no markers set it)
+        if "objective" not in markers:
+            infer_objective(state, hook_data)
 
         # Capture git branch and dirty working-set files
         git_ctx = capture_git_context(cwd, state)
@@ -443,8 +585,14 @@ def main():
         rebuild_exec_packet(ws, state)
         append_tasklog(ws, state, hook_data)
 
-        # Emit sync reminders and compaction warnings via hookSpecificOutput
+        # Emit notifications via hookSpecificOutput
         notifications = []
+
+        # Check for pending LLM suggestions
+        suggestion_note = check_pending_suggestions(ws, state)
+        if suggestion_note:
+            notifications.append(suggestion_note)
+
         reminder = build_sync_reminder(state)
         if reminder:
             notifications.append(reminder)
@@ -459,6 +607,10 @@ def main():
                 }
             }
             print(json.dumps(output))
+
+        # Spawn async LLM extraction if no markers found this turn
+        if not markers_applied:
+            spawn_extraction(ws, state, hook_data)
 
         # Set last_updated and last_pack_turn to the SAME timestamp so the
         # skip guard works: next turn, if post_tool_use doesn't fire (bumping
