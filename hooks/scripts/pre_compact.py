@@ -176,11 +176,12 @@ def build_reload_snippet(state: dict, ws: Path | None = None) -> str:
 
     lines += [
         "",
-        "## Instructions",
+        "## After Resuming",
         "",
-        "Read `.agent-workspace/STATE.json` for full state.",
-        "Read `.agent-workspace/EXEC_PACKET.md` for narrative context.",
-        "Read `.agent-workspace/TASKLOG.md` for history.",
+        "1. Read `.agent-workspace/TASKLOG.md` for what happened recently",
+        "2. Read `.agent-workspace/derived/file_snapshots.md` for code context (if it exists)",
+        "3. Run `/relay sync` to verify and update objective, next_actions, and open_questions",
+        "4. Read `.agent-workspace/STATE.json` only if you need full artifact details",
     ]
 
     # Add staleness info

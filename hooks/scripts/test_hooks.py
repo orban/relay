@@ -628,3 +628,18 @@ class TestBuildFileSnapshots:
         # No single line should be longer than ~120 chars + truncation marker
         for line in result.split("\n"):
             assert len(line) < 200
+
+
+class TestReloadInstructions:
+    def test_instructions_are_numbered(self, state):
+        snippet = build_reload_snippet(state)
+        assert "1." in snippet
+        assert "2." in snippet
+
+    def test_instructions_reference_tasklog(self, state):
+        snippet = build_reload_snippet(state)
+        assert "TASKLOG.md" in snippet
+
+    def test_instructions_reference_relay_sync(self, state):
+        snippet = build_reload_snippet(state)
+        assert "/relay sync" in snippet

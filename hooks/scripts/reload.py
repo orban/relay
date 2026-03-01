@@ -61,10 +61,8 @@ def main():
                         f"{content}\n"
                         "=== END RELOAD ===\n"
                         f"{urgency}"
-                        "Read .agent-workspace/STATE.json and .agent-workspace/EXEC_PACKET.md "
-                        "for full context.\n"
-                        "IMPORTANT: After resuming, verify that objective/next_actions/open_questions "
-                        "still reflect reality. Update STATE.json if stale. Use /relay sync."
+                        "Follow the 'After Resuming' checklist above. "
+                        "Do NOT skip step 3 (/relay sync)."
                     ),
                 }
             }
