@@ -65,3 +65,44 @@
 - [x] **P8: Tests for nudge.py** — Cover all branches: no workspace, compact source, objective set, no objective with/without artifacts.
 - [x] **P9: Tests for entire_bridge.py** — Cover detect_entire, write_relay_context, create_checkpoint with mocked subprocess.
 - [x] **P10: Migrate.sh improvements** — Add `--dry-run`, idempotency checks, backup of removed files.
+
+---
+
+## Relay v2 features (2026-03-01)
+
+> Theme: richer context capture with zero agent effort.
+> Full design: `docs/plans/2026-03-01-relay-v2-design.md`
+
+- [x] **Read tracking** — PostToolUse hook now fires on `Read` (not just Write/Edit). Tracks `recently_read` list (last 5 unique paths), surfaced in EXEC_PACKET.md and RELOAD.md.
+- [x] **Git awareness** — `capture_git_context()` in pack.py reads branch, status, and recent commits. Stored in `state["git"]`, rendered in EXEC_PACKET.md and RELOAD.md.
+- [x] **Automatic objective inference** — `infer_objective()` extracts objective from first assistant message when `workspace.objective` is null. Tagged `[auto]`.
+- [x] **Compaction prediction** — `compaction_warning()` estimates remaining turns from `context_window` and `total_tokens_in`. Emits warning via hookSpecificOutput when <15% context remains.
+- [x] **Test suite expansion** — 116 tests (up from 77).
+
+---
+
+## Seamless state tracking (2026-03-01)
+
+> Theme: keep workspace state fresh without blocking the agent.
+> Full design: `docs/plans/2026-03-01-seamless-state-tracking.md`
+
+### Layer 1: Structured markers (synchronous)
+
+- [x] **Marker parsing** — `parse_markers()` extracts `<!-- relay:field value -->` HTML comments from assistant messages. Supports: `objective`, `next`, `question`, `hypothesis`, `done`.
+- [x] **Marker application** — `apply_markers()` writes parsed values to workspace state. Lists replace per-turn (not append). Values tagged `[auto]`.
+- [x] **Staleness reset** — Applying markers resets `semantic_turn` and `workspace_hash`, clearing staleness warnings.
+
+### Layer 2: Async LLM extraction (background)
+
+- [x] **extract_state.py** — Background script that calls `claude --print -m haiku` to infer state changes from assistant messages. Writes `derived/pending_suggestions.json`. 15s timeout, fails silently.
+- [x] **Suggestion lifecycle** — `check_pending_suggestions()` reads pending file, checks 3-turn TTL, emits notification via hookSpecificOutput. Stale suggestions auto-deleted.
+- [x] **Extraction interval** — Only spawns every 5 turns when no markers were found that turn. Explicit markers always take priority.
+
+### Agent training
+
+- [x] **Nudge marker tip** — SessionStart hook always injects marker syntax reference (~50 tokens) so the agent knows the `<!-- relay:* -->` syntax.
+- [x] **`/relay accept` command** — Applies pending suggestions from async extraction with `[auto]` prefix. Checks TTL, updates staleness.
+
+### Tests
+
+- [x] **Test suite expansion** — 146 tests (up from 116). 30 new tests covering marker parsing, application, suggestion TTL, extraction spawning, and nudge tip injection.

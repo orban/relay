@@ -813,39 +813,47 @@ class TestPredictNextCompaction:
     def test_default_with_no_history(self):
         assert predict_next_compaction([]) == 80
 
-    def test_average_of_history(self):
-        assert predict_next_compaction([80, 100, 90]) == 90
+    def test_interval_based_prediction(self):
+        # sorted [80, 90, 100], intervals [80, 10, 10], avg 33
+        # predicted: 100 + 33 = 133
+        assert predict_next_compaction([80, 100, 90]) == 133
 
     def test_single_entry(self):
-        assert predict_next_compaction([50]) == 50
+        # [50] → interval [50], predicted: 50 + 50 = 100
+        assert predict_next_compaction([50]) == 100
 
-    def test_rounds_down(self):
-        assert predict_next_compaction([81, 82]) == 81  # 81.5 -> 81
+    def test_minimum_interval_floor(self):
+        # [81, 82] → intervals [81, 1], avg 41, predicted: 82 + 41 = 123
+        assert predict_next_compaction([81, 82]) == 123
 
 
 class TestCompactionWarning:
     def test_no_warning_when_far(self, state):
+        # [80] → predicted 160, turn 10, remaining 150
         state["compaction_history"] = [80]
         state["turn_count"] = 10
         assert compaction_warning(state) is None
 
     def test_approaching_warning(self, state):
+        # [80] → predicted 160, turn 146 → remaining 14, within 15
         state["compaction_history"] = [80]
-        state["turn_count"] = 66  # 80 - 66 = 14, within 15
+        state["turn_count"] = 146
         result = compaction_warning(state)
         assert result is not None
         assert "approaching" in result
 
     def test_imminent_warning(self, state):
+        # [80] → predicted 160, turn 156 → remaining 4, within 5
         state["compaction_history"] = [80]
-        state["turn_count"] = 76  # 80 - 76 = 4, within 5
+        state["turn_count"] = 156
         result = compaction_warning(state)
         assert result is not None
         assert "imminent" in result
 
     def test_past_predicted(self, state):
+        # [80] → predicted 160, turn 170 → remaining -10
         state["compaction_history"] = [80]
-        state["turn_count"] = 90  # past predicted
+        state["turn_count"] = 170
         result = compaction_warning(state)
         assert result is not None
         assert "imminent" in result

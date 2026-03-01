@@ -82,10 +82,20 @@ MAX_COMPACTION_HISTORY = 10
 
 
 def predict_next_compaction(history: list[int]) -> int:
-    """Predict the next compaction turn from history. Default 80 if no data."""
+    """Predict the next compaction turn from history of absolute turn numbers.
+
+    Computes average interval between compactions, then adds that interval
+    to the most recent compaction turn to predict the next one.
+    """
     if not history:
         return DEFAULT_COMPACTION_TURN
-    return int(sum(history) / len(history))
+    sorted_h = sorted(history)
+    # Compute intervals: from 0 to first compaction, then between each pair
+    intervals = [sorted_h[0]]
+    for i in range(1, len(sorted_h)):
+        intervals.append(sorted_h[i] - sorted_h[i - 1])
+    avg_interval = int(sum(intervals) / len(intervals))
+    return sorted_h[-1] + max(avg_interval, 10)  # floor of 10 turns
 
 
 def compaction_warning(state: dict) -> str | None:
@@ -585,10 +595,14 @@ def main():
         rebuild_exec_packet(ws, state)
         append_tasklog(ws, state, hook_data)
 
-        # Emit notifications via hookSpecificOutput
+        # Emit notifications — Stop hook only supports decision/reason,
+        # NOT hookSpecificOutput.additionalContext.
+        # Use decision:"block" for critical warnings (compaction imminent)
+        # to prevent the agent from stopping without syncing.
+        # Lighter notifications (sync reminder, suggestions) are written
+        # to derived/notifications.txt for SessionStart to pick up.
         notifications = []
 
-        # Check for pending LLM suggestions
         suggestion_note = check_pending_suggestions(ws, state)
         if suggestion_note:
             notifications.append(suggestion_note)
@@ -596,15 +610,20 @@ def main():
         reminder = build_sync_reminder(state)
         if reminder:
             notifications.append(reminder)
+
         comp_warn = compaction_warning(state)
-        if comp_warn:
-            notifications.append(comp_warn)
+
+        # Write non-critical notifications for SessionStart/nudge to surface
         if notifications:
+            notif_path = Path(ws) / "derived" / "notifications.txt"
+            notif_path.parent.mkdir(parents=True, exist_ok=True)
+            notif_path.write_text(" | ".join(notifications))
+
+        # Block stop only for critical compaction warnings
+        if comp_warn:
             output = {
-                "hookSpecificOutput": {
-                    "hookEventName": "Stop",
-                    "additionalContext": " | ".join(notifications),
-                }
+                "decision": "block",
+                "reason": comp_warn,
             }
             print(json.dumps(output))
 
