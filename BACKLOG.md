@@ -38,7 +38,7 @@
 
 ## Test suite
 
-- [x] 34 pytest tests covering hash_workspace, staleness_warning, cleanup_stale_artifacts, rebuild_index, rebuild_exec_packet, tasklog, build_reload_snippet, build_summary, and workspace IO.
+- [x] 77 pytest tests covering all hook scripts, utility functions, nudge edge cases, entire_bridge, and error logging.
 
 ---
 
@@ -49,19 +49,19 @@
 
 ### Sync guardrails
 
-- [ ] **P1: Stop hook periodic sync reminder** — Every N turns, emit `hookSpecificOutput` with a sync nudge directly into agent context (not just EXEC_PACKET.md).
-- [ ] **P3: PreCompact staleness flag** — Set `stale_at_compaction: true` and write prominent warning in RELOAD.md when state is >3 turns stale at compaction time.
-- [ ] **P4: Smarter nudge.py** — Also fire when staleness > 5 on non-compact session start, not just when objective is null.
+- [x] **P1: Stop hook periodic sync reminder** — Every 8 turns, emit `hookSpecificOutput` with a sync nudge directly into agent context.
+- [x] **P3: PreCompact staleness flag** — Set `stale_at_compaction: true` and write prominent warning in RELOAD.md when state is >3 turns stale at compaction time.
+- [x] **P4: Smarter nudge.py** — Also fire when staleness > 5 on non-compact session start, not just when objective is null.
 
 ### Richer reload
 
-- [ ] **P2: Tasklog excerpt in RELOAD.md** — Include last 5 tasklog entries in RELOAD.md for recent history context.
-- [ ] **P5: File content snapshots** — At PreCompact, snapshot first 10 lines of working set files to `derived/file_snapshots.md`.
-- [ ] **P6: Directive post-compaction instructions** — Replace "Read STATE.json" suggestion with numbered action checklist in reload.py injection.
+- [x] **P2: Tasklog excerpt in RELOAD.md** — Include last 5 tasklog entries in RELOAD.md for recent history context.
+- [x] **P5: File content snapshots** — At PreCompact, snapshot first 10 lines of working set files to `derived/file_snapshots.md`.
+- [x] **P6: Directive post-compaction instructions** — Replace "Read STATE.json" suggestion with numbered action checklist in reload.py injection.
 
 ### Infrastructure
 
-- [ ] **P7: Error logging** — Replace bare `except: pass` with `log_error()` helper that writes to `.agent-workspace/errors.log`.
-- [ ] **P8: Tests for nudge.py** — Cover all branches: no workspace, compact source, objective set, no objective with/without artifacts.
-- [ ] **P9: Tests for entire_bridge.py** — Cover detect_entire, write_relay_context, create_checkpoint with mocked subprocess.
-- [ ] **P10: Migrate.sh improvements** — Add `--dry-run`, idempotency checks, backup of removed files.
+- [x] **P7: Error logging** — Replace bare `except: pass` with `log_error()` helper that writes to `.agent-workspace/errors.log`.
+- [x] **P8: Tests for nudge.py** — Cover all branches: no workspace, compact source, objective set, no objective with/without artifacts.
+- [x] **P9: Tests for entire_bridge.py** — Cover detect_entire, write_relay_context, create_checkpoint with mocked subprocess.
+- [x] **P10: Migrate.sh improvements** — Add `--dry-run`, idempotency checks, backup of removed files.
