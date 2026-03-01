@@ -160,8 +160,8 @@ def rebuild_exec_packet(ws: Path, state: dict):
 MAX_TASKLOG_TURNS = 50
 
 
-def cleanup_stale_artifacts(cwd: str, state: dict):
-    """Remove artifacts whose files no longer exist on disk."""
+def cleanup_stale_artifacts(cwd: str, state: dict) -> bool:
+    """Remove artifacts whose files no longer exist on disk. Returns True if any removed."""
     artifacts = state.get("artifacts", {})
     working = state.get("working_set", [])
     stale = []
@@ -176,6 +176,7 @@ def cleanup_stale_artifacts(cwd: str, state: dict):
         del artifacts[aid]
         if aid in working:
             working.remove(aid)
+    return len(stale) > 0
 
 
 def append_tasklog(ws: Path, state: dict, hook_data: dict):
@@ -257,12 +258,17 @@ def main():
         stored_hash = state.get("workspace_hash")
         workspace_changed = (stored_hash is None) or (current_hash != stored_hash)
 
-        # Skip if nothing changed since last pack AND workspace unchanged.
-        # Note: we compare last_updated against last_pack_turn. These are set
-        # to the same value at the end of each pack (see below), so this check
-        # only passes when post_tool_use.py called save_state() in between,
-        # bumping last_updated ahead of last_pack_turn.
-        if not workspace_changed:
+        # Remove stale artifacts before skip check — files can be deleted
+        # outside Write/Edit (git checkout, manual rm), and the skip guard
+        # wouldn't detect that since last_updated isn't bumped.
+        artifacts_cleaned = cleanup_stale_artifacts(cwd, state)
+
+        # Skip if nothing changed since last pack AND workspace unchanged
+        # AND no stale artifacts were cleaned up.
+        # Note: last_updated and last_pack_turn are set to the same value at
+        # the end of each pack (see below), so this check only passes when
+        # post_tool_use.py called save_state() in between.
+        if not workspace_changed and not artifacts_cleaned:
             if state.get("last_updated") and state.get("last_pack_turn"):
                 if state["last_updated"] <= state["last_pack_turn"]:
                     sys.exit(0)
@@ -272,9 +278,6 @@ def main():
             state["last_semantic_update"] = datetime.now().isoformat()
             state["semantic_turn"] = state.get("turn_count", 0) + 1
             state["workspace_hash"] = current_hash
-
-        # Remove artifacts whose files no longer exist
-        cleanup_stale_artifacts(cwd, state)
 
         # Bump turn count before building derived files so staleness calc is current
         state["turn_count"] = state.get("turn_count", 0) + 1

@@ -38,7 +38,7 @@ def build_reload_snippet(state: dict) -> str:
         "# RELOAD — Post-Compaction Context",
         "",
         f"_Generated: {datetime.now().isoformat()}_",
-        f"_Compaction #{state.get('compaction_count', 0) + 1}_",
+        f"_Compaction #{state.get('compaction_count', 0)}_",
         "",
         "## Objective",
         "",
