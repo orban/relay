@@ -136,8 +136,12 @@ def main():
             state["working_set"] = working[-10:]
 
         save_state(ws, state)
-    except Exception:
-        pass  # Never block tool execution
+    except Exception as exc:
+        try:
+            from init_workspace import log_error
+            log_error(Path(cwd) / ".agent-workspace", "post_tool_use", exc)
+        except Exception:
+            pass
 
     sys.exit(0)
 

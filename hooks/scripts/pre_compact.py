@@ -268,8 +268,12 @@ def main():
             session_id = hook_data.get("session_id", "")
             create_checkpoint(cwd, ws, "pre-compact")
             write_relay_context(cwd, session_id, state)
-    except Exception:
-        pass  # Never interfere with compaction
+    except Exception as exc:
+        try:
+            from init_workspace import log_error
+            log_error(Path(cwd) / ".agent-workspace", "pre_compact", exc)
+        except Exception:
+            pass
 
     sys.exit(0)
 

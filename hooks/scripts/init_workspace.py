@@ -7,6 +7,7 @@ workspace path. The directory structure is created on first use.
 import copy
 import hashlib
 import json
+import traceback
 from datetime import datetime
 from pathlib import Path
 
@@ -138,3 +139,32 @@ def read_hook_stdin() -> dict:
         return json.load(__import__("sys").stdin)
     except (json.JSONDecodeError, EOFError):
         return {}
+
+
+MAX_ERROR_LOG_ENTRIES = 50
+
+
+def log_error(ws: Path, hook_name: str, exc: Exception):
+    """Append an error entry to errors.log, capping at MAX_ERROR_LOG_ENTRIES."""
+    try:
+        log_file = ws / "errors.log"
+        now = datetime.now().isoformat()
+        tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        entry = f"[{now}] {hook_name}: {exc}\n{tb}\n"
+
+        # Append
+        with open(log_file, "a") as f:
+            f.write(entry)
+
+        # Prune if too long
+        if log_file.exists():
+            content = log_file.read_text()
+            # Each entry starts with [datetime]
+            entries = content.split("\n[")
+            if len(entries) > MAX_ERROR_LOG_ENTRIES:
+                kept = entries[-MAX_ERROR_LOG_ENTRIES:]
+                # Re-add leading [ to all but possibly empty first
+                pruned = "\n[".join([""] + kept).lstrip("\n")
+                log_file.write_text(pruned)
+    except Exception:
+        pass  # log_error itself must never raise

@@ -323,8 +323,12 @@ def main():
         if detect_entire(cwd):
             session_id = hook_data.get("session_id", "")
             write_relay_context(cwd, session_id, state)
-    except Exception:
-        pass  # Never block the stop event
+    except Exception as exc:
+        try:
+            from init_workspace import log_error
+            log_error(Path(cwd) / ".agent-workspace", "pack", exc)
+        except Exception:
+            pass
 
     sys.exit(0)
 

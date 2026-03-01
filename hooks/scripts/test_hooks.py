@@ -17,6 +17,7 @@ from init_workspace import (
     ensure_workspace,
     hash_workspace,
     load_state,
+    log_error,
     save_state,
 )
 from pack import (
@@ -643,3 +644,35 @@ class TestReloadInstructions:
     def test_instructions_reference_relay_sync(self, state):
         snippet = build_reload_snippet(state)
         assert "/relay sync" in snippet
+
+
+class TestLogError:
+    def test_creates_log_file(self, workspace):
+        log_error(workspace, "test_hook", ValueError("boom"))
+        log_file = workspace / "errors.log"
+        assert log_file.exists()
+        content = log_file.read_text()
+        assert "test_hook" in content
+        assert "boom" in content
+
+    def test_appends_entries(self, workspace):
+        log_error(workspace, "hook_a", ValueError("err1"))
+        log_error(workspace, "hook_b", RuntimeError("err2"))
+        content = (workspace / "errors.log").read_text()
+        assert "hook_a" in content
+        assert "hook_b" in content
+        assert "err1" in content
+        assert "err2" in content
+
+    def test_caps_at_50_entries(self, workspace):
+        for i in range(60):
+            log_error(workspace, f"hook_{i}", ValueError(f"err_{i}"))
+        content = (workspace / "errors.log").read_text()
+        assert "hook_59" in content
+        assert "hook_10" in content
+        assert "hook_9" not in content
+
+    def test_never_raises(self, tmp_path):
+        # Even with a non-existent workspace, log_error should not raise
+        bad_ws = tmp_path / "nonexistent"
+        log_error(bad_ws, "test", ValueError("x"))  # should not raise

@@ -85,8 +85,12 @@ def main():
             }
         }
         print(json.dumps(output))
-    except Exception:
-        pass
+    except Exception as exc:
+        try:
+            from init_workspace import log_error
+            log_error(Path(cwd) / ".agent-workspace", "nudge", exc)
+        except Exception:
+            pass
 
     sys.exit(0)
 
