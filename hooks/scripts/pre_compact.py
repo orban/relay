@@ -165,6 +165,24 @@ def build_reload_snippet(state: dict, ws: Path | None = None) -> str:
         if history:
             lines += ["", "## Recent History", "", history]
 
+    # Recently consulted files
+    recently_read = state.get("recently_read", [])
+    if recently_read:
+        lines += ["", "## Recently Consulted Files", ""]
+        for entry in recently_read:
+            lines.append(f"- `{entry.get('path', '?')}`")
+
+    # Git context
+    git_ctx = state.get("git")
+    if git_ctx:
+        lines += ["", "## Git Context", ""]
+        lines.append(f"- **Branch:** `{git_ctx.get('branch', '?')}`")
+        dirty = git_ctx.get("dirty_artifacts", [])
+        if dirty:
+            lines.append(f"- **Uncommitted working-set files:** {', '.join(f'`{p}`' for p in dirty)}")
+        else:
+            lines.append("- All working-set files are committed.")
+
     # Reference file snapshots if workspace is available
     if ws is not None and (ws / "derived" / "file_snapshots.md").exists():
         lines += [

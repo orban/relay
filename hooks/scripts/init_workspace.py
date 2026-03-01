@@ -29,7 +29,10 @@ INITIAL_STATE = {
     },
     "working_set": [],
     "artifacts": {},
+    "recently_read": [],
+    "git": None,
     "compaction_count": 0,
+    "compaction_history": [],
     "turn_count": 0,
 }
 

@@ -222,6 +222,41 @@ class TestRebuildExecPacket:
         content = (workspace / "EXEC_PACKET.md").read_text()
         assert "19 turns stale" in content
 
+    def test_recently_read_in_packet(self, workspace, state):
+        state["recently_read"] = [
+            {"path": "src/auth.py", "last_read": "2026-03-01T12:00:00"},
+            {"path": "tests/test_auth.py", "last_read": "2026-03-01T12:01:00"},
+        ]
+        rebuild_exec_packet(workspace, state)
+        content = (workspace / "EXEC_PACKET.md").read_text()
+        assert "## Recently Read" in content
+        assert "`src/auth.py`" in content
+        assert "`tests/test_auth.py`" in content
+
+    def test_recently_read_absent_when_empty(self, workspace, state):
+        state["recently_read"] = []
+        rebuild_exec_packet(workspace, state)
+        content = (workspace / "EXEC_PACKET.md").read_text()
+        assert "## Recently Read" not in content
+
+    def test_git_context_in_packet(self, workspace, state):
+        state["git"] = {
+            "branch": "feat/oauth",
+            "dirty_artifacts": ["src/auth.py"],
+            "captured_at": "2026-03-01T12:05:00",
+        }
+        rebuild_exec_packet(workspace, state)
+        content = (workspace / "EXEC_PACKET.md").read_text()
+        assert "## Git Context" in content
+        assert "`feat/oauth`" in content
+        assert "`src/auth.py`" in content
+
+    def test_git_context_absent_when_none(self, workspace, state):
+        state["git"] = None
+        rebuild_exec_packet(workspace, state)
+        content = (workspace / "EXEC_PACKET.md").read_text()
+        assert "## Git Context" not in content
+
 
 # ── append_tasklog / prune_tasklog ────────────────────────
 
@@ -292,6 +327,45 @@ class TestBuildReloadSnippet:
         snippet = build_reload_snippet(state)
         assert "Verify the fields above" in snippet
         assert "turns stale" not in snippet
+
+    def test_recently_read_in_snippet(self, state):
+        state["recently_read"] = [
+            {"path": "src/main.py", "last_read": "2026-03-01T12:00:00"},
+        ]
+        snippet = build_reload_snippet(state)
+        assert "## Recently Consulted Files" in snippet
+        assert "`src/main.py`" in snippet
+
+    def test_recently_read_absent_when_empty(self, state):
+        state["recently_read"] = []
+        snippet = build_reload_snippet(state)
+        assert "## Recently Consulted Files" not in snippet
+
+    def test_git_context_in_snippet(self, state):
+        state["git"] = {
+            "branch": "main",
+            "dirty_artifacts": ["src/app.py", "lib/utils.py"],
+            "captured_at": "2026-03-01T12:05:00",
+        }
+        snippet = build_reload_snippet(state)
+        assert "## Git Context" in snippet
+        assert "`main`" in snippet
+        assert "`src/app.py`" in snippet
+
+    def test_git_context_clean_in_snippet(self, state):
+        state["git"] = {
+            "branch": "develop",
+            "dirty_artifacts": [],
+            "captured_at": "2026-03-01T12:05:00",
+        }
+        snippet = build_reload_snippet(state)
+        assert "## Git Context" in snippet
+        assert "All working-set files are committed" in snippet
+
+    def test_git_context_absent_when_none(self, state):
+        state["git"] = None
+        snippet = build_reload_snippet(state)
+        assert "## Git Context" not in snippet
 
 
 # ── build_summary ─────────────────────────────────────────

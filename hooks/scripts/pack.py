@@ -224,6 +224,22 @@ def rebuild_exec_packet(ws: Path, state: dict):
     if not working:
         lines.append("| - | - | - | - |")
 
+    # Recently read files (compact list, paths only)
+    recently_read = state.get("recently_read", [])
+    if recently_read:
+        lines += ["", "## Recently Read", ""]
+        for entry in recently_read:
+            lines.append(f"- `{entry.get('path', '?')}`")
+
+    # Git context (one-liner + dirty files)
+    git_ctx = state.get("git")
+    if git_ctx:
+        lines += ["", "## Git Context", ""]
+        lines.append(f"- **Branch:** `{git_ctx.get('branch', '?')}`")
+        dirty = git_ctx.get("dirty_artifacts", [])
+        if dirty:
+            lines.append(f"- **Uncommitted:** {', '.join(f'`{p}`' for p in dirty)}")
+
     lines += [
         "",
         "## Recent Decisions",
@@ -415,16 +431,31 @@ def main():
         # Bump turn count before building derived files so staleness calc is current
         state["turn_count"] = state.get("turn_count", 0) + 1
 
+        # Auto-infer objective from early assistant messages
+        infer_objective(state, hook_data)
+
+        # Capture git branch and dirty working-set files
+        git_ctx = capture_git_context(cwd, state)
+        if git_ctx is not None:
+            state["git"] = git_ctx
+
         rebuild_index(ws, state)
         rebuild_exec_packet(ws, state)
         append_tasklog(ws, state, hook_data)
 
+        # Emit sync reminders and compaction warnings via hookSpecificOutput
+        notifications = []
         reminder = build_sync_reminder(state)
         if reminder:
+            notifications.append(reminder)
+        comp_warn = compaction_warning(state)
+        if comp_warn:
+            notifications.append(comp_warn)
+        if notifications:
             output = {
                 "hookSpecificOutput": {
                     "hookEventName": "Stop",
-                    "additionalContext": reminder,
+                    "additionalContext": " | ".join(notifications),
                 }
             }
             print(json.dumps(output))
