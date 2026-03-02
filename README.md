@@ -42,7 +42,7 @@ PreCompact (pre_compact.py)      SessionStart (reload.py, nudge.py)
 
 **Background** (async LLM extraction):
 - Every 5 marker-free turns, a background `claude --print --model haiku` call infers state changes from the assistant's message
-- Results land in `pending_suggestions.json` for review via `/relay accept`
+- Results auto-apply on the next Stop hook (prefixed with `[auto]` for traceability)
 
 ### Workspace structure
 
@@ -86,7 +86,6 @@ All commands are accessed via `/relay`:
 | `/relay pack` | Manually trigger a pack cycle |
 | `/relay objective <text>` | Set or show the workspace objective |
 | `/relay forget <path-or-id>` | Remove an artifact from the registry and working set |
-| `/relay accept` | Apply pending suggestions from async LLM extraction |
 | `/relay reset` | Delete `.agent-workspace/` and start fresh |
 
 ## Hooks
@@ -127,7 +126,7 @@ The Stop hook parses these from `last_assistant_message` and applies them to wor
 
 When 5+ turns pass without markers, the Stop hook spawns `extract_state.py` in the background. It calls `claude --print --model haiku` with isolation flags (`--setting-sources local`, `--strict-mcp-config`, `--dangerously-skip-permissions`) to infer state changes from the assistant's message.
 
-Results are written to `derived/pending_suggestions.json`. The agent (or user) can apply them with `/relay accept`. Suggestions expire after 3 turns.
+Results are written to `derived/pending_suggestions.json` and auto-applied on the next Stop hook. All auto-applied values are prefixed with `[auto]` for traceability. Suggestions expire after 3 turns if not applied. When markers are present in the same turn, they take priority and suggestions are skipped.
 
 Priority: markers > manual `/relay sync` > LLM suggestions.
 

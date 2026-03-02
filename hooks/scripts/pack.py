@@ -446,7 +446,7 @@ EXTRACTION_INTERVAL = 5
 
 
 def check_pending_suggestions(ws: Path, state: dict) -> str | None:
-    """Check for pending LLM suggestions and return a notification string, or None."""
+    """Auto-apply pending LLM suggestions and return a summary, or None."""
     suggestions_file = ws / "derived" / "pending_suggestions.json"
     if not suggestions_file.exists():
         return None
@@ -464,7 +464,7 @@ def check_pending_suggestions(ws: Path, state: dict) -> str | None:
         suggestions_file.unlink(missing_ok=True)
         return None
 
-    # Build a summary of what's suggested
+    # Collect non-null fields
     fields = []
     for field in ("objective", "next_actions", "open_questions", "hypothesis", "status"):
         if field in suggestions and suggestions[field] is not None:
@@ -474,22 +474,39 @@ def check_pending_suggestions(ws: Path, state: dict) -> str | None:
         suggestions_file.unlink(missing_ok=True)
         return None
 
-    parts = []
-    if "objective" in suggestions and suggestions["objective"]:
-        parts.append(f"objective: '{suggestions['objective']}'")
-    if "next_actions" in suggestions and suggestions["next_actions"]:
-        items = ", ".join(suggestions["next_actions"][:3])
-        parts.append(f"next: [{items}]")
-    if "open_questions" in suggestions and suggestions["open_questions"]:
-        items = ", ".join(suggestions["open_questions"][:2])
-        parts.append(f"questions: [{items}]")
+    # Auto-apply suggestions to workspace state
+    wk = state.setdefault("workspace", {})
+    prefix = "[auto] "
+    applied = []
 
-    summary = "; ".join(parts) if parts else ", ".join(fields)
-    return (
-        f"Relay suggestion (from turn {suggested_turn}): {summary}. "
-        "Run /relay accept to apply, or ignore (expires in "
-        f"{SUGGESTION_TTL_TURNS - (current_turn - suggested_turn)} turns)."
-    )
+    for field in fields:
+        value = suggestions[field]
+        if field in ("next_actions", "open_questions"):
+            if not isinstance(value, list):
+                continue
+            wk[field] = [f"{prefix}{str(item)}" if not str(item).startswith(prefix) else str(item)
+                         for item in value if item is not None]
+        elif field == "status":
+            if isinstance(value, str):
+                wk[field] = value
+            else:
+                continue
+        else:
+            if not isinstance(value, str):
+                continue
+            wk[field] = f"{prefix}{value}" if not value.startswith(prefix) else value
+        applied.append(field)
+
+    if not applied:
+        suggestions_file.unlink(missing_ok=True)
+        return None
+
+    # Reset staleness and clean up
+    state["workspace_hash"] = hash_workspace(state)
+    state["semantic_turn"] = current_turn
+    suggestions_file.unlink(missing_ok=True)
+
+    return f"Relay: auto-applied suggestions from turn {suggested_turn} ({', '.join(applied)})."
 
 
 def spawn_extraction(ws: Path, state: dict, hook_data: dict):
@@ -611,9 +628,13 @@ def main():
         # to derived/notifications.txt for SessionStart to pick up.
         notifications = []
 
-        suggestion_note = check_pending_suggestions(ws, state)
-        if suggestion_note:
-            notifications.append(suggestion_note)
+        # Skip auto-apply when markers were already applied this turn —
+        # markers are from the current message (explicit intent), suggestions
+        # are from a previous turn's async extraction (stale by definition).
+        if not markers_applied:
+            suggestion_note = check_pending_suggestions(ws, state)
+            if suggestion_note:
+                notifications.append(suggestion_note)
 
         reminder = build_sync_reminder(state)
         if reminder:

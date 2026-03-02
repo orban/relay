@@ -1116,20 +1116,23 @@ class TestCheckPendingSuggestions:
     def test_no_file_returns_none(self, workspace, state):
         assert check_pending_suggestions(workspace, state) is None
 
-    def test_fresh_suggestion_returns_notification(self, workspace, state):
+    def test_fresh_suggestion_auto_applies(self, workspace, state):
         state["turn_count"] = 10
+        state["workspace"] = {"objective": "old goal", "status": "idle"}
         suggestions = {
             "turn": 9,
             "suggested_at": "2026-03-01T12:00:00",
             "objective": "fix the auth bug",
         }
-        (workspace / "derived" / "pending_suggestions.json").write_text(
-            json.dumps(suggestions)
-        )
+        sug_file = workspace / "derived" / "pending_suggestions.json"
+        sug_file.write_text(json.dumps(suggestions))
         result = check_pending_suggestions(workspace, state)
         assert result is not None
-        assert "fix the auth bug" in result
-        assert "/relay accept" in result
+        assert "auto-applied" in result
+        assert "objective" in result
+        assert state["workspace"]["objective"] == "[auto] fix the auth bug"
+        assert state["semantic_turn"] == 10
+        assert not sug_file.exists()
 
     def test_stale_suggestion_deleted(self, workspace, state):
         state["turn_count"] = 15
@@ -1162,17 +1165,105 @@ class TestCheckPendingSuggestions:
 
     def test_suggestion_with_next_actions(self, workspace, state):
         state["turn_count"] = 10
+        state["workspace"] = {"next_actions": [], "status": "idle"}
         suggestions = {
             "turn": 9,
             "suggested_at": "2026-03-01T12:00:00",
             "next_actions": ["write tests", "deploy"],
         }
+        sug_file = workspace / "derived" / "pending_suggestions.json"
+        sug_file.write_text(json.dumps(suggestions))
+        result = check_pending_suggestions(workspace, state)
+        assert result is not None
+        assert "next_actions" in result
+        assert state["workspace"]["next_actions"] == [
+            "[auto] write tests", "[auto] deploy"
+        ]
+        assert not sug_file.exists()
+
+    def test_suggestion_applies_multiple_fields(self, workspace, state):
+        state["turn_count"] = 10
+        state["workspace"] = {"status": "idle"}
+        suggestions = {
+            "turn": 9,
+            "suggested_at": "2026-03-01T12:00:00",
+            "objective": "ship v2",
+            "status": "in_progress",
+            "open_questions": ["which API?"],
+        }
+        sug_file = workspace / "derived" / "pending_suggestions.json"
+        sug_file.write_text(json.dumps(suggestions))
+        result = check_pending_suggestions(workspace, state)
+        assert result is not None and "objective" in result
+        assert state["workspace"]["objective"] == "[auto] ship v2"
+        assert state["workspace"]["status"] == "in_progress"
+        assert state["workspace"]["open_questions"] == ["[auto] which API?"]
+        assert not sug_file.exists()
+
+    def test_string_instead_of_list_skipped(self, workspace, state):
+        """LLM might return a string instead of a list for next_actions."""
+        state["turn_count"] = 10
+        state["workspace"] = {"next_actions": ["original"]}
+        suggestions = {
+            "turn": 9,
+            "suggested_at": "2026-03-01T12:00:00",
+            "next_actions": "write tests",  # string, not list
+        }
+        sug_file = workspace / "derived" / "pending_suggestions.json"
+        sug_file.write_text(json.dumps(suggestions))
+        result = check_pending_suggestions(workspace, state)
+        assert result is None  # no valid fields applied
+        assert state["workspace"]["next_actions"] == ["original"]  # unchanged
+        assert not sug_file.exists()
+
+    def test_none_items_in_list_filtered(self, workspace, state):
+        state["turn_count"] = 10
+        state["workspace"] = {}
+        suggestions = {
+            "turn": 9,
+            "suggested_at": "2026-03-01T12:00:00",
+            "next_actions": ["write tests", None, "deploy"],
+        }
+        sug_file = workspace / "derived" / "pending_suggestions.json"
+        sug_file.write_text(json.dumps(suggestions))
+        result = check_pending_suggestions(workspace, state)
+        assert result is not None
+        assert state["workspace"]["next_actions"] == [
+            "[auto] write tests", "[auto] deploy"
+        ]
+
+    def test_auto_prefix_not_doubled(self, workspace, state):
+        state["turn_count"] = 10
+        state["workspace"] = {}
+        suggestions = {
+            "turn": 9,
+            "suggested_at": "2026-03-01T12:00:00",
+            "objective": "[auto] already prefixed",
+            "next_actions": ["[auto] already tagged", "new item"],
+        }
+        sug_file = workspace / "derived" / "pending_suggestions.json"
+        sug_file.write_text(json.dumps(suggestions))
+        check_pending_suggestions(workspace, state)
+        assert state["workspace"]["objective"] == "[auto] already prefixed"
+        assert state["workspace"]["next_actions"] == [
+            "[auto] already tagged", "[auto] new item"
+        ]
+
+    def test_workspace_hash_updated(self, workspace, state):
+        state["turn_count"] = 10
+        state["workspace"] = {"objective": "old"}
+        old_hash = state.get("workspace_hash")
+        suggestions = {
+            "turn": 9,
+            "suggested_at": "2026-03-01T12:00:00",
+            "objective": "new goal",
+        }
         (workspace / "derived" / "pending_suggestions.json").write_text(
             json.dumps(suggestions)
         )
-        result = check_pending_suggestions(workspace, state)
-        assert result is not None
-        assert "write tests" in result
+        check_pending_suggestions(workspace, state)
+        assert state["workspace_hash"] is not None
+        assert state["workspace_hash"] != old_hash
 
 
 # ── spawn_extraction ─────────────────────────────────────

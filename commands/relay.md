@@ -1,7 +1,7 @@
 ---
 name: relay
 description: View and manage the relay workspace state (.agent-workspace/)
-argument-hint: "[status|sync|reset|pack|forget|objective|accept]"
+argument-hint: "[status|sync|reset|pack|forget|objective]"
 ---
 
 # /relay — Workspace state manager
@@ -86,20 +86,4 @@ If no text is provided, show the current objective (or "Not set").
 
 ## /relay accept
 
-Apply pending state suggestions from async LLM extraction.
-
-1. Read `.agent-workspace/STATE.json`
-2. Read `.agent-workspace/derived/pending_suggestions.json`
-3. If the file doesn't exist, say: "No pending suggestions."
-4. Check the `turn` field — if `current turn_count - turn > 3`, say: "Suggestions expired (from turn [N], now at turn [M]). Ignoring." Delete the file.
-5. Apply each non-null field from the suggestions to `workspace`:
-   - `objective` → `workspace.objective` (prefix with `[auto] ` if not already prefixed)
-   - `next_actions` → `workspace.next_actions` (prefix each with `[auto] `)
-   - `open_questions` → `workspace.open_questions` (prefix each with `[auto] `)
-   - `hypothesis` → `workspace.hypothesis` (prefix with `[auto] `)
-   - `status` → `workspace.status`
-6. Delete `derived/pending_suggestions.json`
-7. Update `workspace_hash` and `semantic_turn` to reset staleness
-8. Save state
-
-Show: "Applied suggestions from turn [N]: [list of fields updated]."
+**Deprecated.** Suggestions from async LLM extraction now auto-apply during the pack cycle (Stop hook). If the user runs this command, say: "Suggestions now auto-apply — no action needed."
