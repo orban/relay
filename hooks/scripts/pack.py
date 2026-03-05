@@ -98,8 +98,18 @@ def predict_next_compaction(history: list[int]) -> int:
     return sorted_h[-1] + max(avg_interval, 10)  # floor of 10 turns
 
 
+COMPACTION_FRESH_THRESHOLD = 3
+
+
 def compaction_warning(state: dict) -> str | None:
-    """Return a compaction warning if approaching predicted compaction, else None."""
+    """Return a compaction warning if approaching predicted compaction, else None.
+
+    Suppressed when state was recently synced (staleness <= COMPACTION_FRESH_THRESHOLD).
+    """
+    turns_stale = max(0, state.get("turn_count", 0) - state.get("semantic_turn", 0))
+    if turns_stale <= COMPACTION_FRESH_THRESHOLD:
+        return None
+
     history = state.get("compaction_history", [])
     predicted = predict_next_compaction(history)
     current = state.get("turn_count", 0)

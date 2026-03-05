@@ -895,6 +895,22 @@ class TestCompactionWarning:
         state["turn_count"] = 10
         assert compaction_warning(state) is None
 
+    def test_suppressed_when_state_fresh(self, state):
+        # Within warn buffer but recently synced — should not warn
+        state["compaction_history"] = [80]
+        state["turn_count"] = 146
+        state["semantic_turn"] = 144  # 2 turns stale, below threshold
+        assert compaction_warning(state) is None
+
+    def test_not_suppressed_when_stale(self, state):
+        # Within warn buffer and stale — should warn
+        state["compaction_history"] = [80]
+        state["turn_count"] = 146
+        state["semantic_turn"] = 130  # 16 turns stale
+        result = compaction_warning(state)
+        assert result is not None
+        assert "approaching" in result
+
 
 class TestCompactionHistoryRecording:
     def test_records_turn_count(self, workspace, state):
