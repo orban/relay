@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from init_workspace import ensure_workspace, load_state, save_state, read_hook_stdin
+from init_workspace import ensure_workspace, load_state, save_state, read_hook_stdin, get_config
 
 # File extensions -> artifact kind mapping
 KIND_MAP = {
@@ -50,19 +50,17 @@ KIND_MAP = {
 }
 
 
-MAX_RECENTLY_READ = 20
-
-
 def track_read(state: dict, rel_path: str, timestamp: str):
     """Add or update a file in the recently_read list."""
+    cfg = get_config(state)
+    max_recent = cfg["max_recently_read"]
     reading = state.setdefault("recently_read", [])
     # Remove existing entry for this path (dedup)
     reading[:] = [e for e in reading if e["path"] != rel_path]
     # Append at end with updated timestamp
     reading.append({"path": rel_path, "last_read": timestamp})
-    # Cap at MAX_RECENTLY_READ
-    if len(reading) > MAX_RECENTLY_READ:
-        state["recently_read"] = reading[-MAX_RECENTLY_READ:]
+    if len(reading) > max_recent:
+        state["recently_read"] = reading[-max_recent:]
 
 
 def classify_file(path: str) -> str:

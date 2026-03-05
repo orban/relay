@@ -23,11 +23,10 @@ from init_workspace import (
     log_error,
     save_state,
 )
+from init_workspace import get_config
 from pack import (
     STALENESS_LOUD,
     STALENESS_MILD,
-    SUGGESTION_TTL_TURNS,
-    EXTRACTION_INTERVAL,
     append_tasklog,
     apply_markers,
     build_sync_reminder,
@@ -45,7 +44,7 @@ from pack import (
     staleness_warning,
 )
 from nudge import build_nudge_message
-from pre_compact import build_reload_snippet, build_summary, extract_recent_tasklog, mark_staleness_at_compaction, build_file_snapshots
+from pre_compact import build_reload_snippet, build_summary, extract_recent_tasklog, mark_staleness_at_compaction
 
 
 # ── Fixtures ──────────────────────────────────────────────
@@ -703,51 +702,6 @@ class TestNudgeEdgeCases:
         assert build_nudge_message(state) is None
 
 
-class TestBuildFileSnapshots:
-    def test_empty_working_set(self, tmp_path, state):
-        result = build_file_snapshots(str(tmp_path), state)
-        assert result == ""
-
-    def test_captures_first_lines(self, tmp_path, state):
-        (tmp_path / "main.py").write_text("line1\nline2\nline3\nline4\nline5\n")
-        state["artifacts"] = {"a_1": {"path": "main.py", "kind": "code"}}
-        state["working_set"] = ["a_1"]
-
-        result = build_file_snapshots(str(tmp_path), state)
-        assert "main.py" in result
-        assert "line1" in result
-        assert "line5" in result
-
-    def test_skips_missing_files(self, tmp_path, state):
-        state["artifacts"] = {"a_1": {"path": "gone.py", "kind": "code"}}
-        state["working_set"] = ["a_1"]
-
-        result = build_file_snapshots(str(tmp_path), state)
-        assert "gone.py" in result
-        assert "not found" in result.lower() or result.count("```") == 0
-
-    def test_caps_total_size(self, tmp_path, state):
-        big_content = "x" * 500 + "\n"
-        for i in range(10):
-            (tmp_path / f"file{i}.py").write_text(big_content * 20)
-            state["artifacts"][f"a_{i}"] = {"path": f"file{i}.py", "kind": "code"}
-            state["working_set"].append(f"a_{i}")
-
-        result = build_file_snapshots(str(tmp_path), state, max_bytes=2048)
-        assert len(result.encode()) <= 2048 + 200  # allow some header overhead
-
-    def test_truncates_long_lines(self, tmp_path, state):
-        long_line = "x" * 300 + "\n"
-        (tmp_path / "wide.py").write_text(long_line * 5)
-        state["artifacts"] = {"a_1": {"path": "wide.py", "kind": "code"}}
-        state["working_set"] = ["a_1"]
-
-        result = build_file_snapshots(str(tmp_path), state)
-        # No single line should be longer than ~120 chars + truncation marker
-        for line in result.split("\n"):
-            assert len(line) < 200
-
-
 class TestReloadInstructions:
     def test_instructions_are_numbered(self, state):
         snippet = build_reload_snippet(state)
@@ -910,6 +864,29 @@ class TestCompactionWarning:
         result = compaction_warning(state)
         assert result is not None
         assert "approaching" in result
+
+
+class TestConfigOverrides:
+    def test_defaults_used_when_no_config(self, state):
+        cfg = get_config(state)
+        assert cfg["stale_session_threshold"] == 5
+        assert cfg["compaction_warn_buffer"] == 15
+
+    def test_overrides_applied(self, state):
+        state["config"] = {"stale_session_threshold": 10, "compaction_warn_buffer": 20}
+        cfg = get_config(state)
+        assert cfg["stale_session_threshold"] == 10
+        assert cfg["compaction_warn_buffer"] == 20
+        # Non-overridden keys still have defaults
+        assert cfg["extraction_interval"] == 5
+
+    def test_compaction_warning_respects_config(self, state):
+        # Normally turn 146 with history [80] warns (remaining=14, within default 15)
+        # But with compaction_warn_buffer=10, remaining=14 is outside buffer
+        state["compaction_history"] = [80]
+        state["turn_count"] = 146
+        state["config"] = {"compaction_warn_buffer": 10}
+        assert compaction_warning(state) is None
 
 
 class TestCompactionHistoryRecording:
