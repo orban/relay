@@ -701,6 +701,16 @@ class TestNudgeEdgeCases:
         state["semantic_turn"] = 10
         assert build_nudge_message(state) is None
 
+    def test_nudge_respects_config_threshold(self, state):
+        state["workspace"]["objective"] = "goal"
+        state["turn_count"] = 6
+        state["semantic_turn"] = 0
+        # Default threshold is 5, so 6 turns stale triggers nudge
+        assert build_nudge_message(state) is not None
+        # Raise threshold to 10 — same staleness should no longer trigger
+        state["config"] = {"stale_session_threshold": 10}
+        assert build_nudge_message(state) is None
+
 
 class TestReloadInstructions:
     def test_instructions_are_numbered(self, state):
@@ -788,6 +798,15 @@ class TestReadTracking:
             track_read(state, f"file{i}.py", f"2026-03-01T0{i}:00:00")
         paths = [e["path"] for e in state["recently_read"]]
         assert paths == ["file0.py", "file1.py", "file2.py"]
+
+    def test_track_read_respects_config_cap(self, state):
+        state["config"] = {"max_recently_read": 3}
+        for i in range(5):
+            track_read(state, f"file{i}.py", f"2026-03-01T0{i}:00:00")
+        assert len(state["recently_read"]) == 3
+        # Should keep the 3 most recent
+        paths = [e["path"] for e in state["recently_read"]]
+        assert paths == ["file2.py", "file3.py", "file4.py"]
 
 
 class TestPredictNextCompaction:
