@@ -326,7 +326,8 @@ class TestBuildReloadSnippet:
         state["turn_count"] = 15
         state["semantic_turn"] = 2
         snippet = build_reload_snippet(state)
-        assert "13 turns stale" in snippet
+        assert "STATE WAS STALE" in snippet
+        assert "13 turns" in snippet
 
     def test_fresh_state_no_stale_warning(self, state):
         state["turn_count"] = 3
@@ -348,7 +349,7 @@ class TestBuildReloadSnippet:
         snippet = build_reload_snippet(state)
         assert "## Recently Consulted Files" not in snippet
 
-    def test_git_context_in_snippet(self, state):
+    def test_git_context_branch_only(self, state):
         state["git"] = {
             "branch": "main",
             "dirty_artifacts": ["src/app.py", "lib/utils.py"],
@@ -357,9 +358,10 @@ class TestBuildReloadSnippet:
         snippet = build_reload_snippet(state)
         assert "## Git Context" in snippet
         assert "`main`" in snippet
-        assert "`src/app.py`" in snippet
+        assert "`src/app.py`" not in snippet
+        assert "Uncommitted" not in snippet
 
-    def test_git_context_clean_in_snippet(self, state):
+    def test_git_context_no_committed_msg(self, state):
         state["git"] = {
             "branch": "develop",
             "dirty_artifacts": [],
@@ -367,12 +369,37 @@ class TestBuildReloadSnippet:
         }
         snippet = build_reload_snippet(state)
         assert "## Git Context" in snippet
-        assert "All working-set files are committed" in snippet
+        assert "`develop`" in snippet
+        assert "All working-set files are committed" not in snippet
 
     def test_git_context_absent_when_none(self, state):
         state["git"] = None
         snippet = build_reload_snippet(state)
         assert "## Git Context" not in snippet
+
+    def test_dropped_sections_absent(self, state, workspace):
+        """Sections removed per experiment results should not appear in RELOAD.md."""
+        state["git"] = {
+            "branch": "main",
+            "dirty_artifacts": ["src/app.py"],
+            "captured_at": "2026-03-01T12:05:00",
+        }
+        # Write file_snapshots.md to disk — should NOT be referenced
+        (workspace / "derived" / "file_snapshots.md").write_text("# File Snapshots\n")
+        snippet = build_reload_snippet(state, ws=workspace)
+        assert "file_snapshots.md" not in snippet
+        assert "File Snapshots" not in snippet
+        assert "Uncommitted" not in snippet
+        assert "dirty" not in snippet.lower()
+
+    def test_working_set_table_has_no_id_column(self, state):
+        state["artifacts"] = {
+            "a_abc123": {"kind": "code", "path": "src/app.py"},
+        }
+        state["working_set"] = ["a_abc123"]
+        snippet = build_reload_snippet(state)
+        assert "| Kind | Path |" in snippet
+        assert "a_abc123" not in snippet
 
 
 # ── build_summary ─────────────────────────────────────────
