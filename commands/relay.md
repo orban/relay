@@ -1,7 +1,7 @@
 ---
 name: relay
 description: View and manage the relay workspace state (.agent-workspace/)
-argument-hint: "[status|sync|reset|pack|forget|objective]"
+argument-hint: "[status|sync|reset|pack|costs|forget|objective]"
 ---
 
 # /relay — Workspace state manager
@@ -57,6 +57,22 @@ Manually trigger a pack cycle. Read `.agent-workspace/STATE.json`, then:
 Do this by running: `python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pack.py` with appropriate JSON on stdin. Or just do it directly by reading and writing the files yourself — the format is straightforward markdown.
 
 After packing, show: "Packed. Turn [N], [X] artifacts, [Y] in working set."
+
+## /relay costs
+
+Show estimated operational cost attribution by relay component.
+
+1. Read `.agent-workspace/STATE.json`
+2. If `metrics.last_cost_report` exists, use it; otherwise compute a report by applying `config.cost_model` rates to `metrics.component_invocations`.
+3. Present a compact table with columns:
+   - Component
+   - Invocations
+   - Unit cost
+   - Subtotal
+4. Show total estimated cost and extraction attempts/runs (`metrics.extract_state_attempts` / `metrics.extract_state_runs`).
+5. Include this assumption line: "Modeled per-invocation estimates; not measured billing data."
+
+If workspace doesn't exist, say: "No relay workspace in this project. One will be created automatically when you start working."
 
 ## /relay forget <path-or-id>
 

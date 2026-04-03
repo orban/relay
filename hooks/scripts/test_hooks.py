@@ -21,6 +21,7 @@ from init_workspace import (
     hash_workspace,
     load_state,
     log_error,
+    record_component_invocation,
     save_state,
 )
 from init_workspace import get_config
@@ -34,10 +35,13 @@ from pack import (
     check_pending_suggestions,
     cleanup_stale_artifacts,
     compaction_warning,
+    estimate_costs,
     infer_objective,
+    normalize_component_invocations,
     parse_markers,
     predict_next_compaction,
     prune_tasklog,
+    render_cost_report,
     rebuild_exec_packet,
     rebuild_index,
     spawn_extraction,
@@ -442,6 +446,9 @@ class TestWorkspaceIO:
         assert state["recently_read"] == []
         assert state["git"] is None
         assert state["compaction_history"] == []
+        assert state["metrics"]["component_invocations"]["pack"] == 0
+        assert state["metrics"]["last_cost_report"] is None
+        assert state["config"]["cost_model"]["pack"] > 0
 
     def test_load_state_fallback_is_deep_copy(self, tmp_path):
         # Simulate missing STATE.json
@@ -466,6 +473,20 @@ class TestWorkspaceIO:
         reloaded = load_state(workspace)
         assert reloaded["workspace"]["objective"] == "test roundtrip"
         assert reloaded["turn_count"] == 42
+
+    def test_load_backfills_missing_cost_fields(self, workspace):
+        legacy = {
+            "version": "1.0.0",
+            "workspace": {"objective": None, "hypothesis": None, "open_questions": [], "next_actions": [], "status": "idle"},
+            "artifacts": {},
+            "working_set": [],
+            "turn_count": 0,
+        }
+        (workspace / "STATE.json").write_text(json.dumps(legacy, indent=2) + "\n")
+        reloaded = load_state(workspace)
+        assert reloaded["metrics"]["component_invocations"]["pack"] == 0
+        assert reloaded["metrics"]["extract_state_attempts"] == 0
+        assert reloaded["config"]["cost_model"]["extract_state"] > 0
 
 
 # ── build_sync_reminder ──────────────────────────────────
@@ -908,6 +929,61 @@ class TestConfigOverrides:
         assert compaction_warning(state) is None
 
 
+class TestCostAttribution:
+    def test_record_component_invocation_increments(self, state):
+        assert state["metrics"]["component_invocations"]["pack"] == 0
+        record_component_invocation(state, "pack")
+        record_component_invocation(state, "pack")
+        assert state["metrics"]["component_invocations"]["pack"] == 2
+
+    def test_estimate_costs_deterministic_math(self, state):
+        state["metrics"]["component_invocations"]["pack"] = 4
+        state["metrics"]["component_invocations"]["post_tool_use"] = 5
+        state["config"] = {
+            "cost_model": {
+                "pack": 0.25,
+                "post_tool_use": 0.1,
+            }
+        }
+        report = estimate_costs(state, generated_at="2026-04-03T00:00:00")
+        assert report["generated_at"] == "2026-04-03T00:00:00"
+        assert report["total_estimated_cost"] == 1.5
+        by_component = {r["component"]: r for r in report["components"]}
+        assert by_component["pack"]["subtotal"] == 1.0
+        assert by_component["post_tool_use"]["subtotal"] == 0.5
+
+    def test_estimate_costs_handles_malformed_counters(self, state):
+        state["metrics"]["component_invocations"]["extract_state"] = "bogus"
+        state["metrics"]["extract_state_attempts"] = "oops"
+        state["metrics"]["extract_state_runs"] = None
+        report = estimate_costs(state)
+        by_component = {r["component"]: r for r in report["components"]}
+        assert by_component["extract_state"]["invocations"] == 0
+        assert report["counters"]["extract_state_attempts"] == 0
+        assert report["counters"]["extract_state_runs"] == 0
+
+    def test_estimate_costs_fallback_when_config_missing(self):
+        bare_state = {"metrics": {"component_invocations": {"pack": 3}}}
+        report = estimate_costs(bare_state)
+        by_component = {r["component"]: r for r in report["components"]}
+        assert by_component["pack"]["invocations"] == 3
+        assert report["total_estimated_cost"] > 0
+
+    def test_normalize_component_invocations_with_invalid_shape(self):
+        weird_state = {"metrics": {"component_invocations": ["bad"]}}
+        normalized = normalize_component_invocations(weird_state)
+        assert normalized["pack"] == 0
+
+    def test_render_cost_report_format(self, state):
+        state["metrics"]["component_invocations"]["pack"] = 2
+        report = estimate_costs(state, generated_at="2026-04-03T00:00:00")
+        text = render_cost_report(report)
+        assert "Relay Cost Attribution (Estimated)" in text
+        assert "| Component | Invocations | Unit Cost | Subtotal |" in text
+        assert "**Total estimated cost:**" in text
+        assert "Modeled per-invocation estimates; not measured billing data." in text
+
+
 class TestCompactionHistoryRecording:
     def test_records_turn_count(self, workspace, state):
         state["turn_count"] = 85
@@ -1316,6 +1392,7 @@ class TestSpawnExtraction:
         with patch("pack.subprocess.Popen") as mock_popen:
             spawn_extraction(workspace, state, hook_data)
             mock_popen.assert_not_called()
+            assert state["metrics"]["extract_state_attempts"] == 0
 
     def test_spawns_at_interval(self, workspace, state):
         state["turn_count"] = 5
@@ -1325,6 +1402,9 @@ class TestSpawnExtraction:
             spawn_extraction(workspace, state, hook_data)
             mock_popen.assert_called_once()
             assert state["last_extraction_turn"] == 5
+            assert state["metrics"]["extract_state_attempts"] == 1
+            assert state["metrics"]["extract_state_runs"] == 1
+            assert state["metrics"]["component_invocations"]["extract_state"] == 1
 
     def test_skips_empty_message(self, workspace, state):
         state["turn_count"] = 10
@@ -1353,7 +1433,8 @@ class TestSpawnExtraction:
         hook_data = {"last_assistant_message": "test"}
         with patch("pack.subprocess.Popen", side_effect=FileNotFoundError):
             spawn_extraction(workspace, state, hook_data)
-            # Should not raise
+            assert state["metrics"]["extract_state_attempts"] == 1
+            assert state["metrics"]["extract_state_runs"] == 0
 
 
 # ── nudge marker tip ─────────────────────────────────────

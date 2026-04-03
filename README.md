@@ -35,6 +35,7 @@ PreCompact (pre_compact.py)      SessionStart (reload.py, nudge.py)
 - Turn count, compaction count, compaction history
 - Git context — branch, status, recent commits
 - Read tracking — last 5 unique file reads
+- Hook telemetry — per-component invocation counters and extraction attempt/run counts
 
 **Semi-automatically** (via markers in assistant output):
 - Objective, hypothesis, next actions, open questions — parsed from `<!-- relay:field value -->` HTML comments at the end of responses
@@ -84,9 +85,34 @@ All commands are accessed via `/relay`:
 | `/relay` or `/relay status` | Show current workspace state |
 | `/relay sync` | Update all semantic fields (objective, status, hypothesis, next_actions, open_questions) |
 | `/relay pack` | Manually trigger a pack cycle |
+| `/relay costs` | Show per-component estimated cost attribution from invocation telemetry |
 | `/relay objective <text>` | Set or show the workspace objective |
 | `/relay forget <path-or-id>` | Remove an artifact from the registry and working set |
 | `/relay reset` | Delete `.agent-workspace/` and start fresh |
+
+## Cost attribution estimator
+
+Relay records invocation counters for `post_tool_use`, `pack`, `pre_compact`, `reload`, `nudge`, and `extract_state` under `STATE.json.metrics.component_invocations`. Each pack cycle computes `metrics.last_cost_report` using per-invocation rates from `config.cost_model`.
+
+Example interpretation:
+- `subtotal = invocations * unit_cost` per component
+- `total_estimated_cost = sum(subtotals)`
+- extraction attempts/runs are tracked separately to show how often extraction was considered vs actually spawned
+
+You can tune rates in `STATE.json`:
+
+```json
+{
+  "config": {
+    "cost_model": {
+      "pack": 0.005,
+      "extract_state": 0.02
+    }
+  }
+}
+```
+
+These values are modeled internal estimates for relative attribution, not measured cloud billing truth.
 
 ## Hooks
 

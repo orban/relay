@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from init_workspace import read_hook_stdin
+from init_workspace import ensure_workspace, load_state, save_state, read_hook_stdin, record_component_invocation
 
 WORKSPACE_DIR = ".agent-workspace"
 
@@ -32,17 +32,14 @@ def main():
         sys.exit(0)
 
     try:
+        ws = ensure_workspace(cwd)
+        state = load_state(ws)
+        record_component_invocation(state, "reload")
+
         content = reload_file.read_text().strip()
         if content:
             # Check if state was stale at compaction
-            state_file = Path(cwd) / WORKSPACE_DIR / "STATE.json"
-            stale_flag = False
-            if state_file.exists():
-                try:
-                    st = json.loads(state_file.read_text())
-                    stale_flag = st.get("stale_at_compaction", False)
-                except Exception:
-                    pass
+            stale_flag = state.get("stale_at_compaction", False)
 
             urgency = ""
             if stale_flag:
@@ -66,6 +63,7 @@ def main():
                 }
             }
             print(json.dumps(output))
+        save_state(ws, state)
     except Exception as exc:
         try:
             from init_workspace import log_error

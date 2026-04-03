@@ -15,7 +15,14 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from init_workspace import ensure_workspace, load_state, save_state, read_hook_stdin, get_config
+from init_workspace import (
+    ensure_workspace,
+    load_state,
+    save_state,
+    read_hook_stdin,
+    get_config,
+    record_component_invocation,
+)
 
 # File extensions -> artifact kind mapping
 KIND_MAP = {
@@ -102,6 +109,7 @@ def main():
         try:
             ws = ensure_workspace(cwd)
             state = load_state(ws)
+            record_component_invocation(state, "post_tool_use")
             now = datetime.now().isoformat()
             try:
                 rel_path = str(Path(file_path).relative_to(cwd))
@@ -120,6 +128,7 @@ def main():
     try:
         ws = ensure_workspace(cwd)
         state = load_state(ws)
+        record_component_invocation(state, "post_tool_use")
 
         now = datetime.now().isoformat()
         aid = make_artifact_id(file_path, now)
