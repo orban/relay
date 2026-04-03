@@ -13,6 +13,24 @@ from pathlib import Path
 
 WORKSPACE_DIR = ".agent-workspace"
 
+COMPONENT_NAMES = (
+    "post_tool_use",
+    "pack",
+    "pre_compact",
+    "reload",
+    "nudge",
+    "extract_state",
+)
+
+DEFAULT_COST_MODEL = {
+    "post_tool_use": 0.0020,
+    "pack": 0.0080,
+    "pre_compact": 0.0120,
+    "reload": 0.0030,
+    "nudge": 0.0015,
+    "extract_state": 0.0250,
+}
+
 INITIAL_STATE = {
     "version": "1.0.0",
     "last_updated": None,
@@ -36,6 +54,15 @@ INITIAL_STATE = {
     "turn_count": 0,
     "last_marker_turn": 0,
     "last_extraction_turn": 0,
+    "metrics": {
+        "component_invocations": {component: 0 for component in COMPONENT_NAMES},
+        "last_cost_report": None,
+        "extraction_attempts": 0,
+        "extraction_runs": 0,
+    },
+    "config": {
+        "cost_model": DEFAULT_COST_MODEL.copy(),
+    },
 }
 
 EXEC_PACKET_TEMPLATE = """\
@@ -122,11 +149,16 @@ def ensure_workspace(cwd: str) -> Path:
 def load_state(ws: Path) -> dict:
     state_file = ws / "STATE.json"
     if state_file.exists():
-        return json.loads(state_file.read_text())
-    return copy.deepcopy(INITIAL_STATE)
+        state = json.loads(state_file.read_text())
+        ensure_state_shape(state)
+        return state
+    state = copy.deepcopy(INITIAL_STATE)
+    ensure_state_shape(state)
+    return state
 
 
 def save_state(ws: Path, state: dict):
+    ensure_state_shape(state)
     state["last_updated"] = datetime.now().isoformat()
     (ws / "STATE.json").write_text(json.dumps(state, indent=2) + "\n")
 
@@ -144,6 +176,89 @@ def read_hook_stdin() -> dict:
         return json.load(__import__("sys").stdin)
     except (json.JSONDecodeError, EOFError):
         return {}
+
+
+CONFIG_DEFAULTS = {
+    "stale_session_threshold": 5,
+    "staleness_mild": 6,
+    "staleness_loud": 16,
+    "sync_reminder_interval": 8,
+    "compaction_warn_buffer": 15,
+    "compaction_urgent_buffer": 5,
+    "compaction_fresh_threshold": 3,
+    "extraction_interval": 5,
+    "max_recently_read": 20,
+}
+
+
+def default_component_invocations() -> dict:
+    return {component: 0 for component in COMPONENT_NAMES}
+
+
+def ensure_state_shape(state: dict):
+    """Backfill newly introduced fields for older STATE.json files."""
+    if not isinstance(state.get("metrics"), dict):
+        state["metrics"] = {}
+    metrics = state["metrics"]
+    existing = metrics.get("component_invocations", {})
+    merged_invocations = default_component_invocations()
+    if isinstance(existing, dict):
+        for name, value in existing.items():
+            if name in merged_invocations:
+                try:
+                    merged_invocations[name] = max(0, int(value))
+                except (TypeError, ValueError):
+                    merged_invocations[name] = 0
+    metrics["component_invocations"] = merged_invocations
+    metrics.setdefault("last_cost_report", None)
+    metrics.setdefault("extraction_attempts", 0)
+    metrics.setdefault("extraction_runs", 0)
+
+    if not isinstance(state.get("config"), dict):
+        state["config"] = {}
+    state["config"].setdefault("cost_model", {})
+
+
+def increment_component_invocation(state: dict, component: str, amount: int = 1):
+    """Increment invocation counter for a known component."""
+    ensure_state_shape(state)
+    if component not in COMPONENT_NAMES:
+        return
+    metrics = state["metrics"]
+    current = metrics["component_invocations"].get(component, 0)
+    try:
+        delta = max(0, int(amount))
+    except (TypeError, ValueError):
+        delta = 0
+    metrics["component_invocations"][component] = current + delta
+
+
+def get_cost_model(state: dict) -> dict:
+    """Return cost model with user overrides merged over defaults."""
+    ensure_state_shape(state)
+    overrides = state.get("config", {}).get("cost_model", {})
+    model = DEFAULT_COST_MODEL.copy()
+    if not isinstance(overrides, dict):
+        return model
+    for component, default_value in DEFAULT_COST_MODEL.items():
+        raw = overrides.get(component, default_value)
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            value = float(default_value)
+        model[component] = max(0.0, value)
+    return model
+
+
+def get_config(state: dict) -> dict:
+    """Return config with user overrides merged over defaults.
+
+    Users can set overrides in STATE.json under the "config" key, e.g.:
+        {"config": {"stale_session_threshold": 10}}
+    """
+    overrides = state.get("config", {})
+    merged = {**CONFIG_DEFAULTS, **overrides}
+    return merged
 
 
 MAX_ERROR_LOG_ENTRIES = 50

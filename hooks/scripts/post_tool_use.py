@@ -15,7 +15,14 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from init_workspace import ensure_workspace, load_state, save_state, read_hook_stdin
+from init_workspace import (
+    ensure_workspace,
+    get_config,
+    increment_component_invocation,
+    load_state,
+    read_hook_stdin,
+    save_state,
+)
 
 # File extensions -> artifact kind mapping
 KIND_MAP = {
@@ -50,19 +57,17 @@ KIND_MAP = {
 }
 
 
-MAX_RECENTLY_READ = 20
-
-
 def track_read(state: dict, rel_path: str, timestamp: str):
     """Add or update a file in the recently_read list."""
+    cfg = get_config(state)
+    max_recent = cfg["max_recently_read"]
     reading = state.setdefault("recently_read", [])
     # Remove existing entry for this path (dedup)
     reading[:] = [e for e in reading if e["path"] != rel_path]
     # Append at end with updated timestamp
     reading.append({"path": rel_path, "last_read": timestamp})
-    # Cap at MAX_RECENTLY_READ
-    if len(reading) > MAX_RECENTLY_READ:
-        state["recently_read"] = reading[-MAX_RECENTLY_READ:]
+    if len(reading) > max_recent:
+        state["recently_read"] = reading[-max_recent:]
 
 
 def classify_file(path: str) -> str:
@@ -92,18 +97,22 @@ def main():
     if tool_name not in ("Write", "Edit", "Read"):
         sys.exit(0)
 
+    ws = ensure_workspace(cwd)
+    state = load_state(ws)
+    increment_component_invocation(state, "post_tool_use")
+
     file_path = tool_input.get("file_path", "")
     if not file_path:
+        save_state(ws, state)
         sys.exit(0)
 
     # Skip registering workspace's own files to avoid recursion
     if ".agent-workspace" in file_path:
+        save_state(ws, state)
         sys.exit(0)
 
     if tool_name == "Read":
         try:
-            ws = ensure_workspace(cwd)
-            state = load_state(ws)
             now = datetime.now().isoformat()
             try:
                 rel_path = str(Path(file_path).relative_to(cwd))
@@ -120,9 +129,6 @@ def main():
         sys.exit(0)
 
     try:
-        ws = ensure_workspace(cwd)
-        state = load_state(ws)
-
         now = datetime.now().isoformat()
         aid = make_artifact_id(file_path, now)
         kind = classify_file(file_path)

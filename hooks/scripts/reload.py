@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from init_workspace import read_hook_stdin
+from init_workspace import increment_component_invocation, load_state, read_hook_stdin, save_state
 
 WORKSPACE_DIR = ".agent-workspace"
 
@@ -27,7 +27,18 @@ def main():
     if source != "compact" or not cwd:
         sys.exit(0)
 
-    reload_file = Path(cwd) / WORKSPACE_DIR / "derived" / "RELOAD.md"
+    ws = Path(cwd) / WORKSPACE_DIR
+    if not ws.exists():
+        sys.exit(0)
+
+    try:
+        state = load_state(ws)
+        increment_component_invocation(state, "reload")
+        save_state(ws, state)
+    except Exception:
+        pass
+
+    reload_file = ws / "derived" / "RELOAD.md"
     if not reload_file.exists():
         sys.exit(0)
 
@@ -35,7 +46,7 @@ def main():
         content = reload_file.read_text().strip()
         if content:
             # Check if state was stale at compaction
-            state_file = Path(cwd) / WORKSPACE_DIR / "STATE.json"
+            state_file = ws / "STATE.json"
             stale_flag = False
             if state_file.exists():
                 try:

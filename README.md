@@ -85,6 +85,7 @@ All commands are accessed via `/relay`:
 | `/relay sync` | Update all semantic fields (objective, status, hypothesis, next_actions, open_questions) |
 | `/relay pack` | Manually trigger a pack cycle |
 | `/relay objective <text>` | Set or show the workspace objective |
+| `/relay costs` | Show estimated per-component relay cost attribution |
 | `/relay forget <path-or-id>` | Remove an artifact from the registry and working set |
 | `/relay reset` | Delete `.agent-workspace/` and start fresh |
 
@@ -154,6 +155,25 @@ Relay tracks how many turns have passed since the last semantic update:
 - **Periodic reminder**: every 8 turns of staleness
 
 The SessionStart hook also nudges if the workspace has artifacts but no objective, or if state is stale from a previous session.
+
+## Cost attribution estimator
+
+Relay includes a deterministic, configurable estimator for internal operational cost attribution by component:
+
+- `post_tool_use`
+- `pack`
+- `pre_compact`
+- `reload`
+- `nudge`
+- `extract_state`
+
+Invocation counters are stored in `STATE.json` under `metrics.component_invocations`. Unit rates are configured in `config.cost_model` (with defaults backfilled automatically for older state files). The estimator computes:
+
+`estimated_cost(component) = invocation_count(component) * unit_cost(component)`
+
+and stores the latest breakdown in `metrics.last_cost_report`.
+
+Use `/relay costs` to display a table and total. These values are modeled estimates for relative attribution and trend tracking; they are not measured cloud/provider billing truth.
 
 ## Tests
 
