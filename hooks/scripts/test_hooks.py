@@ -21,13 +21,13 @@ from init_workspace import (
     hash_workspace,
     load_state,
     log_error,
+    record_component_invocation,
     save_state,
 )
+from init_workspace import get_config
 from pack import (
     STALENESS_LOUD,
     STALENESS_MILD,
-    SUGGESTION_TTL_TURNS,
-    EXTRACTION_INTERVAL,
     append_tasklog,
     apply_markers,
     build_sync_reminder,
@@ -35,17 +35,20 @@ from pack import (
     check_pending_suggestions,
     cleanup_stale_artifacts,
     compaction_warning,
+    estimate_costs,
     infer_objective,
+    normalize_component_invocations,
     parse_markers,
     predict_next_compaction,
     prune_tasklog,
+    render_cost_report,
     rebuild_exec_packet,
     rebuild_index,
     spawn_extraction,
     staleness_warning,
 )
 from nudge import build_nudge_message
-from pre_compact import build_reload_snippet, build_summary, extract_recent_tasklog, mark_staleness_at_compaction, build_file_snapshots
+from pre_compact import build_reload_snippet, build_summary, extract_recent_tasklog, mark_staleness_at_compaction
 
 
 # ── Fixtures ──────────────────────────────────────────────
@@ -326,7 +329,8 @@ class TestBuildReloadSnippet:
         state["turn_count"] = 15
         state["semantic_turn"] = 2
         snippet = build_reload_snippet(state)
-        assert "13 turns stale" in snippet
+        assert "STATE WAS STALE" in snippet
+        assert "13 turns" in snippet
 
     def test_fresh_state_no_stale_warning(self, state):
         state["turn_count"] = 3
@@ -348,7 +352,7 @@ class TestBuildReloadSnippet:
         snippet = build_reload_snippet(state)
         assert "## Recently Consulted Files" not in snippet
 
-    def test_git_context_in_snippet(self, state):
+    def test_git_context_branch_only(self, state):
         state["git"] = {
             "branch": "main",
             "dirty_artifacts": ["src/app.py", "lib/utils.py"],
@@ -357,9 +361,10 @@ class TestBuildReloadSnippet:
         snippet = build_reload_snippet(state)
         assert "## Git Context" in snippet
         assert "`main`" in snippet
-        assert "`src/app.py`" in snippet
+        assert "`src/app.py`" not in snippet
+        assert "Uncommitted" not in snippet
 
-    def test_git_context_clean_in_snippet(self, state):
+    def test_git_context_no_committed_msg(self, state):
         state["git"] = {
             "branch": "develop",
             "dirty_artifacts": [],
@@ -367,12 +372,37 @@ class TestBuildReloadSnippet:
         }
         snippet = build_reload_snippet(state)
         assert "## Git Context" in snippet
-        assert "All working-set files are committed" in snippet
+        assert "`develop`" in snippet
+        assert "All working-set files are committed" not in snippet
 
     def test_git_context_absent_when_none(self, state):
         state["git"] = None
         snippet = build_reload_snippet(state)
         assert "## Git Context" not in snippet
+
+    def test_dropped_sections_absent(self, state, workspace):
+        """Sections removed per experiment results should not appear in RELOAD.md."""
+        state["git"] = {
+            "branch": "main",
+            "dirty_artifacts": ["src/app.py"],
+            "captured_at": "2026-03-01T12:05:00",
+        }
+        # Write file_snapshots.md to disk — should NOT be referenced
+        (workspace / "derived" / "file_snapshots.md").write_text("# File Snapshots\n")
+        snippet = build_reload_snippet(state, ws=workspace)
+        assert "file_snapshots.md" not in snippet
+        assert "File Snapshots" not in snippet
+        assert "Uncommitted" not in snippet
+        assert "dirty" not in snippet.lower()
+
+    def test_working_set_table_has_no_id_column(self, state):
+        state["artifacts"] = {
+            "a_abc123": {"kind": "code", "path": "src/app.py"},
+        }
+        state["working_set"] = ["a_abc123"]
+        snippet = build_reload_snippet(state)
+        assert "| Kind | Path |" in snippet
+        assert "a_abc123" not in snippet
 
 
 # ── build_summary ─────────────────────────────────────────
@@ -416,6 +446,9 @@ class TestWorkspaceIO:
         assert state["recently_read"] == []
         assert state["git"] is None
         assert state["compaction_history"] == []
+        assert state["metrics"]["component_invocations"]["pack"] == 0
+        assert state["metrics"]["last_cost_report"] is None
+        assert state["config"]["cost_model"]["pack"] > 0
 
     def test_load_state_fallback_is_deep_copy(self, tmp_path):
         # Simulate missing STATE.json
@@ -440,6 +473,20 @@ class TestWorkspaceIO:
         reloaded = load_state(workspace)
         assert reloaded["workspace"]["objective"] == "test roundtrip"
         assert reloaded["turn_count"] == 42
+
+    def test_load_backfills_missing_cost_fields(self, workspace):
+        legacy = {
+            "version": "1.0.0",
+            "workspace": {"objective": None, "hypothesis": None, "open_questions": [], "next_actions": [], "status": "idle"},
+            "artifacts": {},
+            "working_set": [],
+            "turn_count": 0,
+        }
+        (workspace / "STATE.json").write_text(json.dumps(legacy, indent=2) + "\n")
+        reloaded = load_state(workspace)
+        assert reloaded["metrics"]["component_invocations"]["pack"] == 0
+        assert reloaded["metrics"]["extract_state_attempts"] == 0
+        assert reloaded["config"]["cost_model"]["extract_state"] > 0
 
 
 # ── build_sync_reminder ──────────────────────────────────
@@ -675,50 +722,15 @@ class TestNudgeEdgeCases:
         state["semantic_turn"] = 10
         assert build_nudge_message(state) is None
 
-
-class TestBuildFileSnapshots:
-    def test_empty_working_set(self, tmp_path, state):
-        result = build_file_snapshots(str(tmp_path), state)
-        assert result == ""
-
-    def test_captures_first_lines(self, tmp_path, state):
-        (tmp_path / "main.py").write_text("line1\nline2\nline3\nline4\nline5\n")
-        state["artifacts"] = {"a_1": {"path": "main.py", "kind": "code"}}
-        state["working_set"] = ["a_1"]
-
-        result = build_file_snapshots(str(tmp_path), state)
-        assert "main.py" in result
-        assert "line1" in result
-        assert "line5" in result
-
-    def test_skips_missing_files(self, tmp_path, state):
-        state["artifacts"] = {"a_1": {"path": "gone.py", "kind": "code"}}
-        state["working_set"] = ["a_1"]
-
-        result = build_file_snapshots(str(tmp_path), state)
-        assert "gone.py" in result
-        assert "not found" in result.lower() or result.count("```") == 0
-
-    def test_caps_total_size(self, tmp_path, state):
-        big_content = "x" * 500 + "\n"
-        for i in range(10):
-            (tmp_path / f"file{i}.py").write_text(big_content * 20)
-            state["artifacts"][f"a_{i}"] = {"path": f"file{i}.py", "kind": "code"}
-            state["working_set"].append(f"a_{i}")
-
-        result = build_file_snapshots(str(tmp_path), state, max_bytes=2048)
-        assert len(result.encode()) <= 2048 + 200  # allow some header overhead
-
-    def test_truncates_long_lines(self, tmp_path, state):
-        long_line = "x" * 300 + "\n"
-        (tmp_path / "wide.py").write_text(long_line * 5)
-        state["artifacts"] = {"a_1": {"path": "wide.py", "kind": "code"}}
-        state["working_set"] = ["a_1"]
-
-        result = build_file_snapshots(str(tmp_path), state)
-        # No single line should be longer than ~120 chars + truncation marker
-        for line in result.split("\n"):
-            assert len(line) < 200
+    def test_nudge_respects_config_threshold(self, state):
+        state["workspace"]["objective"] = "goal"
+        state["turn_count"] = 6
+        state["semantic_turn"] = 0
+        # Default threshold is 5, so 6 turns stale triggers nudge
+        assert build_nudge_message(state) is not None
+        # Raise threshold to 10 — same staleness should no longer trigger
+        state["config"] = {"stale_session_threshold": 10}
+        assert build_nudge_message(state) is None
 
 
 class TestReloadInstructions:
@@ -808,6 +820,15 @@ class TestReadTracking:
         paths = [e["path"] for e in state["recently_read"]]
         assert paths == ["file0.py", "file1.py", "file2.py"]
 
+    def test_track_read_respects_config_cap(self, state):
+        state["config"] = {"max_recently_read": 3}
+        for i in range(5):
+            track_read(state, f"file{i}.py", f"2026-03-01T0{i}:00:00")
+        assert len(state["recently_read"]) == 3
+        # Should keep the 3 most recent
+        paths = [e["path"] for e in state["recently_read"]]
+        assert paths == ["file2.py", "file3.py", "file4.py"]
+
 
 class TestPredictNextCompaction:
     def test_default_with_no_history(self):
@@ -867,6 +888,100 @@ class TestCompactionWarning:
     def test_no_warning_with_no_history_early(self, state):
         state["turn_count"] = 10
         assert compaction_warning(state) is None
+
+    def test_suppressed_when_state_fresh(self, state):
+        # Within warn buffer but recently synced — should not warn
+        state["compaction_history"] = [80]
+        state["turn_count"] = 146
+        state["semantic_turn"] = 144  # 2 turns stale, below threshold
+        assert compaction_warning(state) is None
+
+    def test_not_suppressed_when_stale(self, state):
+        # Within warn buffer and stale — should warn
+        state["compaction_history"] = [80]
+        state["turn_count"] = 146
+        state["semantic_turn"] = 130  # 16 turns stale
+        result = compaction_warning(state)
+        assert result is not None
+        assert "approaching" in result
+
+
+class TestConfigOverrides:
+    def test_defaults_used_when_no_config(self, state):
+        cfg = get_config(state)
+        assert cfg["stale_session_threshold"] == 5
+        assert cfg["compaction_warn_buffer"] == 15
+
+    def test_overrides_applied(self, state):
+        state["config"] = {"stale_session_threshold": 10, "compaction_warn_buffer": 20}
+        cfg = get_config(state)
+        assert cfg["stale_session_threshold"] == 10
+        assert cfg["compaction_warn_buffer"] == 20
+        # Non-overridden keys still have defaults
+        assert cfg["extraction_interval"] == 5
+
+    def test_compaction_warning_respects_config(self, state):
+        # Normally turn 146 with history [80] warns (remaining=14, within default 15)
+        # But with compaction_warn_buffer=10, remaining=14 is outside buffer
+        state["compaction_history"] = [80]
+        state["turn_count"] = 146
+        state["config"] = {"compaction_warn_buffer": 10}
+        assert compaction_warning(state) is None
+
+
+class TestCostAttribution:
+    def test_record_component_invocation_increments(self, state):
+        assert state["metrics"]["component_invocations"]["pack"] == 0
+        record_component_invocation(state, "pack")
+        record_component_invocation(state, "pack")
+        assert state["metrics"]["component_invocations"]["pack"] == 2
+
+    def test_estimate_costs_deterministic_math(self, state):
+        state["metrics"]["component_invocations"]["pack"] = 4
+        state["metrics"]["component_invocations"]["post_tool_use"] = 5
+        state["config"] = {
+            "cost_model": {
+                "pack": 0.25,
+                "post_tool_use": 0.1,
+            }
+        }
+        report = estimate_costs(state, generated_at="2026-04-03T00:00:00")
+        assert report["generated_at"] == "2026-04-03T00:00:00"
+        assert report["total_estimated_cost"] == 1.5
+        by_component = {r["component"]: r for r in report["components"]}
+        assert by_component["pack"]["subtotal"] == 1.0
+        assert by_component["post_tool_use"]["subtotal"] == 0.5
+
+    def test_estimate_costs_handles_malformed_counters(self, state):
+        state["metrics"]["component_invocations"]["extract_state"] = "bogus"
+        state["metrics"]["extract_state_attempts"] = "oops"
+        state["metrics"]["extract_state_runs"] = None
+        report = estimate_costs(state)
+        by_component = {r["component"]: r for r in report["components"]}
+        assert by_component["extract_state"]["invocations"] == 0
+        assert report["counters"]["extract_state_attempts"] == 0
+        assert report["counters"]["extract_state_runs"] == 0
+
+    def test_estimate_costs_fallback_when_config_missing(self):
+        bare_state = {"metrics": {"component_invocations": {"pack": 3}}}
+        report = estimate_costs(bare_state)
+        by_component = {r["component"]: r for r in report["components"]}
+        assert by_component["pack"]["invocations"] == 3
+        assert report["total_estimated_cost"] > 0
+
+    def test_normalize_component_invocations_with_invalid_shape(self):
+        weird_state = {"metrics": {"component_invocations": ["bad"]}}
+        normalized = normalize_component_invocations(weird_state)
+        assert normalized["pack"] == 0
+
+    def test_render_cost_report_format(self, state):
+        state["metrics"]["component_invocations"]["pack"] = 2
+        report = estimate_costs(state, generated_at="2026-04-03T00:00:00")
+        text = render_cost_report(report)
+        assert "Relay Cost Attribution (Estimated)" in text
+        assert "| Component | Invocations | Unit Cost | Subtotal |" in text
+        assert "**Total estimated cost:**" in text
+        assert "Modeled per-invocation estimates; not measured billing data." in text
 
 
 class TestCompactionHistoryRecording:
@@ -1277,6 +1392,7 @@ class TestSpawnExtraction:
         with patch("pack.subprocess.Popen") as mock_popen:
             spawn_extraction(workspace, state, hook_data)
             mock_popen.assert_not_called()
+            assert state["metrics"]["extract_state_attempts"] == 0
 
     def test_spawns_at_interval(self, workspace, state):
         state["turn_count"] = 5
@@ -1286,6 +1402,9 @@ class TestSpawnExtraction:
             spawn_extraction(workspace, state, hook_data)
             mock_popen.assert_called_once()
             assert state["last_extraction_turn"] == 5
+            assert state["metrics"]["extract_state_attempts"] == 1
+            assert state["metrics"]["extract_state_runs"] == 1
+            assert state["metrics"]["component_invocations"]["extract_state"] == 1
 
     def test_skips_empty_message(self, workspace, state):
         state["turn_count"] = 10
@@ -1314,7 +1433,8 @@ class TestSpawnExtraction:
         hook_data = {"last_assistant_message": "test"}
         with patch("pack.subprocess.Popen", side_effect=FileNotFoundError):
             spawn_extraction(workspace, state, hook_data)
-            # Should not raise
+            assert state["metrics"]["extract_state_attempts"] == 1
+            assert state["metrics"]["extract_state_runs"] == 0
 
 
 # ── nudge marker tip ─────────────────────────────────────

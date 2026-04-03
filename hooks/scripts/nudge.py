@@ -11,10 +11,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from init_workspace import load_state, read_hook_stdin
+from init_workspace import load_state, save_state, read_hook_stdin, get_config, record_component_invocation
 
 WORKSPACE_DIR = ".agent-workspace"
-STALE_SESSION_THRESHOLD = 5
 
 
 def build_nudge_message(state: dict | None) -> str | None:
@@ -22,6 +21,7 @@ def build_nudge_message(state: dict | None) -> str | None:
     if state is None:
         return None
 
+    cfg = get_config(state)
     wk = state.get("workspace", {})
     has_objective = bool(wk.get("objective"))
     has_artifacts = len(state.get("artifacts", {})) > 0
@@ -30,7 +30,7 @@ def build_nudge_message(state: dict | None) -> str | None:
     turns_stale = max(0, turn_count - semantic_turn)
 
     # Check staleness (even if objective is set)
-    if has_objective and turns_stale > STALE_SESSION_THRESHOLD:
+    if has_objective and turns_stale > cfg["stale_session_threshold"]:
         return (
             f"Relay: workspace state is {turns_stale} turns stale from a previous session. "
             "Run /relay sync to update objective, next_actions, and open_questions."
@@ -74,6 +74,7 @@ def main():
 
     try:
         state = load_state(ws)
+        record_component_invocation(state, "nudge")
         msg = build_nudge_message(state)
 
         marker_tip = (
@@ -98,6 +99,7 @@ def main():
                 "additionalContext": context,
             }
         }
+        save_state(ws, state)
         print(json.dumps(output))
     except Exception as exc:
         try:

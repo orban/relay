@@ -16,7 +16,15 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from init_workspace import ensure_workspace, load_state, read_hook_stdin, hash_workspace
+from init_workspace import (
+    ensure_workspace,
+    load_state,
+    read_hook_stdin,
+    hash_workspace,
+    get_config,
+    ensure_state_schema,
+    record_component_invocation,
+)
 
 try:
     from entire_bridge import detect_entire, write_relay_context
@@ -55,19 +63,20 @@ def rebuild_index(ws: Path, state: dict):
     (ws / "INDEX.md").write_text("\n".join(lines))
 
 
-STALENESS_MILD = 6    # turns before mild nudge
-STALENESS_LOUD = 16   # turns before strong warning
-SYNC_REMINDER_INTERVAL = 8  # emit hookSpecificOutput every N turns of staleness
+STALENESS_MILD = 6    # kept for test imports
+STALENESS_LOUD = 16   # kept for test imports
 
 
 def build_sync_reminder(state: dict) -> str | None:
     """Return a sync reminder string if staleness hits an interval boundary, else None."""
+    cfg = get_config(state)
+    interval = cfg["sync_reminder_interval"]
     current_turn = state.get("turn_count", 0)
     semantic_turn = state.get("semantic_turn", 0)
     turns_stale = max(0, current_turn - semantic_turn)
-    if turns_stale < SYNC_REMINDER_INTERVAL:
+    if turns_stale < interval:
         return None
-    if turns_stale % SYNC_REMINDER_INTERVAL != 0:
+    if turns_stale % interval != 0:
         return None
     return (
         f"Relay: workspace state is {turns_stale} turns stale. "
@@ -76,9 +85,109 @@ def build_sync_reminder(state: dict) -> str | None:
 
 
 DEFAULT_COMPACTION_TURN = 80
-COMPACTION_WARN_BUFFER = 15
-COMPACTION_URGENT_BUFFER = 5
 MAX_COMPACTION_HISTORY = 10
+
+
+def _to_int(value: object, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _to_float(value: object, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def normalize_component_invocations(state: dict) -> dict[str, int]:
+    """Return sanitized invocation counts for all configured cost components."""
+    ensure_state_schema(state)
+    cfg = get_config(state)
+    known_components = set(cfg.get("cost_model", {}).keys())
+    raw = state.get("metrics", {}).get("component_invocations", {})
+    if isinstance(raw, dict):
+        known_components.update(raw.keys())
+
+    normalized = {}
+    for component in sorted(known_components):
+        count = _to_int(raw.get(component, 0) if isinstance(raw, dict) else 0, 0)
+        normalized[component] = max(0, count)
+    return normalized
+
+
+def resolve_cost_model(state: dict) -> dict[str, float]:
+    """Resolve cost rates with defaults and sanitize malformed values."""
+    cfg = get_config(state)
+    model = cfg.get("cost_model", {})
+    if not isinstance(model, dict):
+        model = {}
+
+    resolved = {}
+    for component in sorted(model.keys()):
+        resolved[component] = max(0.0, _to_float(model.get(component), 0.0))
+    return resolved
+
+
+def estimate_costs(state: dict, generated_at: str | None = None) -> dict:
+    """Compute deterministic per-component cost attribution report."""
+    invocations = normalize_component_invocations(state)
+    cost_model = resolve_cost_model(state)
+
+    components = []
+    total = 0.0
+    for component in sorted(cost_model.keys()):
+        count = invocations.get(component, 0)
+        unit_cost = cost_model.get(component, 0.0)
+        subtotal = count * unit_cost
+        total += subtotal
+        components.append(
+            {
+                "component": component,
+                "invocations": count,
+                "unit_cost": round(unit_cost, 6),
+                "subtotal": round(subtotal, 6),
+            }
+        )
+
+    metrics = state.get("metrics", {})
+    return {
+        "generated_at": generated_at or datetime.now().isoformat(),
+        "assumptions": "Modeled per-invocation estimates; not measured billing data.",
+        "currency": "estimated_units",
+        "components": components,
+        "total_estimated_cost": round(total, 6),
+        "counters": {
+            "extract_state_attempts": max(0, _to_int(metrics.get("extract_state_attempts"), 0)),
+            "extract_state_runs": max(0, _to_int(metrics.get("extract_state_runs"), 0)),
+        },
+    }
+
+
+def render_cost_report(report: dict) -> str:
+    """Render a compact markdown table for `/relay costs` output."""
+    lines = [
+        "### Relay Cost Attribution (Estimated)",
+        "",
+        "| Component | Invocations | Unit Cost | Subtotal |",
+        "|---|---:|---:|---:|",
+    ]
+    for row in report.get("components", []):
+        lines.append(
+            f"| `{row.get('component', '?')}` | {row.get('invocations', 0)} "
+            f"| {row.get('unit_cost', 0.0):.6f} | {row.get('subtotal', 0.0):.6f} |"
+        )
+    lines.extend(
+        [
+            "",
+            f"**Total estimated cost:** {report.get('total_estimated_cost', 0.0):.6f} {report.get('currency', 'estimated_units')}",
+            f"Extraction attempts/runs: {report.get('counters', {}).get('extract_state_attempts', 0)}/{report.get('counters', {}).get('extract_state_runs', 0)}",
+            f"Assumption: {report.get('assumptions', '')}",
+        ]
+    )
+    return "\n".join(lines)
 
 
 def predict_next_compaction(history: list[int]) -> int:
@@ -99,18 +208,26 @@ def predict_next_compaction(history: list[int]) -> int:
 
 
 def compaction_warning(state: dict) -> str | None:
-    """Return a compaction warning if approaching predicted compaction, else None."""
+    """Return a compaction warning if approaching predicted compaction, else None.
+
+    Suppressed when state was recently synced (staleness <= compaction_fresh_threshold).
+    """
+    cfg = get_config(state)
+    turns_stale = max(0, state.get("turn_count", 0) - state.get("semantic_turn", 0))
+    if turns_stale <= cfg["compaction_fresh_threshold"]:
+        return None
+
     history = state.get("compaction_history", [])
     predicted = predict_next_compaction(history)
     current = state.get("turn_count", 0)
     remaining = predicted - current
 
-    if remaining <= COMPACTION_URGENT_BUFFER:
+    if remaining <= cfg["compaction_urgent_buffer"]:
         return (
             f"Relay: compaction imminent (~{max(0, remaining)} turns). "
             "Run /relay sync NOW to preserve workspace state."
         )
-    if remaining <= COMPACTION_WARN_BUFFER:
+    if remaining <= cfg["compaction_warn_buffer"]:
         return (
             f"Relay: compaction approaching (~{remaining} turns). "
             "Consider running /relay sync to update workspace state."
@@ -442,7 +559,6 @@ def apply_markers(state: dict, markers: dict) -> bool:
 
 
 SUGGESTION_TTL_TURNS = 3
-EXTRACTION_INTERVAL = 5
 
 
 def check_pending_suggestions(ws: Path, state: dict) -> str | None:
@@ -511,10 +627,12 @@ def check_pending_suggestions(ws: Path, state: dict) -> str | None:
 
 def spawn_extraction(ws: Path, state: dict, hook_data: dict):
     """Spawn background extraction process if conditions are met."""
+    ensure_state_schema(state)
     current_turn = state.get("turn_count", 0)
     last_extraction = state.get("last_extraction_turn", 0)
 
-    if current_turn - last_extraction < EXTRACTION_INTERVAL:
+    cfg = get_config(state)
+    if current_turn - last_extraction < cfg["extraction_interval"]:
         return
 
     message = hook_data.get("last_assistant_message", "")
@@ -528,6 +646,8 @@ def spawn_extraction(ws: Path, state: dict, hook_data: dict):
     }
     context_file = ws / "derived" / "extraction_context.json"
     output_file = ws / "derived" / "pending_suggestions.json"
+    metrics = state.setdefault("metrics", {})
+    metrics["extract_state_attempts"] = _to_int(metrics.get("extract_state_attempts"), 0) + 1
 
     try:
         context_file.write_text(json.dumps(context, indent=2))
@@ -538,6 +658,8 @@ def spawn_extraction(ws: Path, state: dict, hook_data: dict):
             stderr=subprocess.DEVNULL,
         )
         state["last_extraction_turn"] = current_turn
+        metrics["extract_state_runs"] = _to_int(metrics.get("extract_state_runs"), 0) + 1
+        record_component_invocation(state, "extract_state")
     except (OSError, FileNotFoundError):
         pass
 
@@ -583,6 +705,9 @@ def main():
             if state.get("last_updated") and state.get("last_pack_turn"):
                 if state["last_updated"] <= state["last_pack_turn"]:
                     sys.exit(0)
+
+        # Increment only after skip checks to avoid unpersisted counts on early exit.
+        record_component_invocation(state, "pack")
 
         # Update semantic tracking
         if workspace_changed:
@@ -659,6 +784,8 @@ def main():
         # Spawn async LLM extraction if no markers found this turn (main Stop only)
         if is_main_stop and not markers_applied:
             spawn_extraction(ws, state, hook_data)
+
+        state.setdefault("metrics", {})["last_cost_report"] = estimate_costs(state)
 
         # Set last_updated and last_pack_turn to the SAME timestamp so the
         # skip guard works: next turn, if post_tool_use doesn't fire (bumping

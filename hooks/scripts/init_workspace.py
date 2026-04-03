@@ -36,6 +36,29 @@ INITIAL_STATE = {
     "turn_count": 0,
     "last_marker_turn": 0,
     "last_extraction_turn": 0,
+    "metrics": {
+        "component_invocations": {
+            "post_tool_use": 0,
+            "pack": 0,
+            "pre_compact": 0,
+            "reload": 0,
+            "nudge": 0,
+            "extract_state": 0,
+        },
+        "extract_state_attempts": 0,
+        "extract_state_runs": 0,
+        "last_cost_report": None,
+    },
+    "config": {
+        "cost_model": {
+            "post_tool_use": 0.001,
+            "pack": 0.003,
+            "pre_compact": 0.002,
+            "reload": 0.001,
+            "nudge": 0.001,
+            "extract_state": 0.01,
+        }
+    },
 }
 
 EXEC_PACKET_TEMPLATE = """\
@@ -122,8 +145,8 @@ def ensure_workspace(cwd: str) -> Path:
 def load_state(ws: Path) -> dict:
     state_file = ws / "STATE.json"
     if state_file.exists():
-        return json.loads(state_file.read_text())
-    return copy.deepcopy(INITIAL_STATE)
+        return ensure_state_schema(json.loads(state_file.read_text()))
+    return ensure_state_schema(copy.deepcopy(INITIAL_STATE))
 
 
 def save_state(ws: Path, state: dict):
@@ -144,6 +167,92 @@ def read_hook_stdin() -> dict:
         return json.load(__import__("sys").stdin)
     except (json.JSONDecodeError, EOFError):
         return {}
+
+
+CONFIG_DEFAULTS = {
+    "stale_session_threshold": 5,
+    "staleness_mild": 6,
+    "staleness_loud": 16,
+    "sync_reminder_interval": 8,
+    "compaction_warn_buffer": 15,
+    "compaction_urgent_buffer": 5,
+    "compaction_fresh_threshold": 3,
+    "extraction_interval": 5,
+    "max_recently_read": 20,
+    "cost_model": {
+        "post_tool_use": 0.001,
+        "pack": 0.003,
+        "pre_compact": 0.002,
+        "reload": 0.001,
+        "nudge": 0.001,
+        "extract_state": 0.01,
+    },
+}
+
+
+def ensure_state_schema(state: dict) -> dict:
+    """Backfill required keys for older STATE.json shapes."""
+    if not isinstance(state.get("workspace"), dict):
+        state["workspace"] = copy.deepcopy(INITIAL_STATE["workspace"])
+
+    metrics = state.get("metrics")
+    if not isinstance(metrics, dict):
+        metrics = {}
+        state["metrics"] = metrics
+
+    invocations = metrics.get("component_invocations")
+    if not isinstance(invocations, dict):
+        invocations = {}
+        metrics["component_invocations"] = invocations
+
+    for component, default_count in INITIAL_STATE["metrics"]["component_invocations"].items():
+        invocations.setdefault(component, default_count)
+
+    metrics.setdefault("extract_state_attempts", 0)
+    metrics.setdefault("extract_state_runs", 0)
+    metrics.setdefault("last_cost_report", None)
+
+    config = state.get("config")
+    if not isinstance(config, dict):
+        config = {}
+        state["config"] = config
+
+    cost_model = config.get("cost_model")
+    if not isinstance(cost_model, dict):
+        cost_model = {}
+        config["cost_model"] = cost_model
+    for component, default_rate in CONFIG_DEFAULTS["cost_model"].items():
+        cost_model.setdefault(component, default_rate)
+
+    return state
+
+
+def get_config(state: dict) -> dict:
+    """Return config with user overrides merged over defaults.
+
+    Users can set overrides in STATE.json under the "config" key, e.g.:
+        {"config": {"stale_session_threshold": 10}}
+    """
+    overrides = state.get("config", {})
+    merged = {**CONFIG_DEFAULTS, **overrides}
+    merged["cost_model"] = {
+        **CONFIG_DEFAULTS["cost_model"],
+        **(overrides.get("cost_model", {}) if isinstance(overrides, dict) else {}),
+    }
+    return merged
+
+
+def record_component_invocation(state: dict, component: str) -> int:
+    """Increment a component invocation counter and return the updated count."""
+    ensure_state_schema(state)
+    metrics = state["metrics"]
+    invocations = metrics["component_invocations"]
+    try:
+        current = int(invocations.get(component, 0))
+    except (TypeError, ValueError):
+        current = 0
+    invocations[component] = current + 1
+    return invocations[component]
 
 
 MAX_ERROR_LOG_ENTRIES = 50
