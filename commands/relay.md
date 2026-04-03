@@ -1,7 +1,7 @@
 ---
 name: relay
 description: View and manage the relay workspace state (.agent-workspace/)
-argument-hint: "[status|sync|reset|pack|forget|objective]"
+argument-hint: "[status|sync|reset|pack|forget|objective|costs]"
 ---
 
 # /relay — Workspace state manager
@@ -83,6 +83,25 @@ Set or update the workspace objective.
 Show: 'Objective set: "[text]"'
 
 If no text is provided, show the current objective (or "Not set").
+
+## /relay costs
+
+Show an estimated operational cost attribution by relay component.
+
+1. Read `.agent-workspace/STATE.json`
+2. Read invocation counters from `metrics.component_invocations`
+3. Read per-component unit costs from `config.cost_model` (fallback to defaults for missing/invalid values)
+4. Compute `estimated_cost = invocations * unit_cost` for each component
+5. Show a table with:
+   - component
+   - invocation count
+   - unit cost
+   - estimated subtotal
+6. Show the total estimated cost and assumptions:
+   - values are modeled estimates, not measured cloud billing data
+   - numbers are deterministic given current counters + config
+
+If no workspace exists, say: "No relay workspace in this project yet, so no cost attribution is available."
 
 ## /relay accept
 

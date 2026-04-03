@@ -16,9 +16,12 @@ sys.path.insert(0, str(Path(__file__).parent))
 from entire_bridge import detect_entire, write_relay_context
 from post_tool_use import track_read
 from init_workspace import (
+    COMPONENT_NAMES,
     INITIAL_STATE,
     ensure_workspace,
+    get_cost_model,
     hash_workspace,
+    increment_component_invocation,
     load_state,
     log_error,
     save_state,
@@ -34,7 +37,10 @@ from pack import (
     check_pending_suggestions,
     cleanup_stale_artifacts,
     compaction_warning,
+    estimate_costs,
+    format_cost_report,
     infer_objective,
+    normalize_component_invocations,
     parse_markers,
     predict_next_compaction,
     prune_tasklog,
@@ -467,6 +473,94 @@ class TestWorkspaceIO:
         assert reloaded["workspace"]["objective"] == "test roundtrip"
         assert reloaded["turn_count"] == 42
 
+
+class TestCostAttributionSchema:
+    def test_initial_state_has_cost_schema(self, state):
+        assert "metrics" in state
+        assert "component_invocations" in state["metrics"]
+        assert "last_cost_report" in state["metrics"]
+        assert "cost_model" in state["config"]
+        assert set(COMPONENT_NAMES).issubset(
+            set(state["metrics"]["component_invocations"].keys())
+        )
+        assert set(COMPONENT_NAMES).issubset(set(state["config"]["cost_model"].keys()))
+
+    def test_load_backfills_missing_schema(self, tmp_path):
+        ws = tmp_path / ".agent-workspace"
+        ws.mkdir()
+        (ws / "STATE.json").write_text(
+            json.dumps({"version": "1.0.0", "workspace": {}, "artifacts": {}})
+        )
+        loaded = load_state(ws)
+        assert "metrics" in loaded
+        assert "component_invocations" in loaded["metrics"]
+        assert set(COMPONENT_NAMES).issubset(
+            set(loaded["metrics"]["component_invocations"].keys())
+        )
+        assert "cost_model" in loaded["config"]
+
+
+class TestCostAttributionHelpers:
+    def test_increment_component_invocation(self, state):
+        increment_component_invocation(state, "pack")
+        assert state["metrics"]["component_invocations"]["pack"] == 1
+        increment_component_invocation(state, "pack", 2)
+        assert state["metrics"]["component_invocations"]["pack"] == 3
+
+    def test_normalize_component_invocations(self, state):
+        state["metrics"]["component_invocations"] = {
+            "pack": "3",
+            "nudge": -10,
+            "unknown": 99,
+        }
+        norm = normalize_component_invocations(state)
+        assert norm["pack"] == 3
+        assert norm["nudge"] == 0
+        assert "unknown" not in norm
+        for component in COMPONENT_NAMES:
+            assert component in norm
+
+    def test_estimate_costs_deterministic_math(self, state):
+        state["metrics"]["component_invocations"] = {
+            "post_tool_use": 10,
+            "pack": 3,
+            "pre_compact": 1,
+            "reload": 0,
+            "nudge": 4,
+            "extract_state": 2,
+        }
+        state["config"]["cost_model"] = {
+            "post_tool_use": 0.1,
+            "pack": 0.2,
+            "pre_compact": 0.3,
+            "reload": 0.4,
+            "nudge": 0.5,
+            "extract_state": 0.6,
+        }
+        report = estimate_costs(state, generated_at="2026-03-02T10:00:00")
+        assert report["generated_at"] == "2026-03-02T10:00:00"
+        assert report["total_estimated_cost"] == 5.1
+        by_component = {row["component"]: row for row in report["components"]}
+        assert by_component["post_tool_use"]["estimated_cost"] == 1.0
+        assert by_component["pack"]["estimated_cost"] == 0.6
+        assert by_component["extract_state"]["estimated_cost"] == 1.2
+
+    def test_missing_config_falls_back_to_defaults(self, state):
+        state["config"]["cost_model"] = {"pack": "bad-value"}
+        model = get_cost_model(state)
+        assert model["pack"] > 0.0
+        assert model["extract_state"] > 0.0
+
+    def test_format_cost_report(self, state):
+        state["metrics"]["component_invocations"]["pack"] = 2
+        state["config"]["cost_model"]["pack"] = 0.25
+        report = estimate_costs(state, generated_at="2026-03-02T12:00:00")
+        output = format_cost_report(report)
+        assert "Relay Cost Attribution (Estimated)" in output
+        assert "| Component | Invocations | Unit Cost | Estimated Cost |" in output
+        assert "`pack`" in output
+        assert "**Total**" in output
+        assert "Assumptions:" in output
 
 # ── build_sync_reminder ──────────────────────────────────
 

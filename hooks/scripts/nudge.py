@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from init_workspace import load_state, read_hook_stdin, get_config
+from init_workspace import get_config, increment_component_invocation, load_state, read_hook_stdin, save_state
 
 WORKSPACE_DIR = ".agent-workspace"
 
@@ -74,6 +74,8 @@ def main():
 
     try:
         state = load_state(ws)
+        increment_component_invocation(state, "nudge")
+        save_state(ws, state)
         msg = build_nudge_message(state)
 
         marker_tip = (

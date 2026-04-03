@@ -14,7 +14,13 @@ from pathlib import Path
 
 # Add parent to path so we can import the shared module
 sys.path.insert(0, str(Path(__file__).parent))
-from init_workspace import ensure_workspace, load_state, save_state, read_hook_stdin
+from init_workspace import (
+    ensure_workspace,
+    increment_component_invocation,
+    load_state,
+    read_hook_stdin,
+    save_state,
+)
 
 try:
     from entire_bridge import detect_entire, create_checkpoint, write_relay_context
@@ -180,6 +186,7 @@ def main():
     try:
         ws = ensure_workspace(cwd)
         state = load_state(ws)
+        increment_component_invocation(state, "pre_compact")
 
         # Record this compaction's turn count for prediction
         history = state.setdefault("compaction_history", [])
