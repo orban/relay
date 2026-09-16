@@ -146,6 +146,30 @@ def read_hook_stdin() -> dict:
         return {}
 
 
+CONFIG_DEFAULTS = {
+    "stale_session_threshold": 5,
+    "staleness_mild": 6,
+    "staleness_loud": 16,
+    "sync_reminder_interval": 8,
+    "compaction_warn_buffer": 15,
+    "compaction_urgent_buffer": 5,
+    "compaction_fresh_threshold": 3,
+    "extraction_interval": 5,
+    "max_recently_read": 20,
+}
+
+
+def get_config(state: dict) -> dict:
+    """Return config with user overrides merged over defaults.
+
+    Users can set overrides in STATE.json under the "config" key, e.g.:
+        {"config": {"stale_session_threshold": 10}}
+    """
+    overrides = state.get("config", {})
+    merged = {**CONFIG_DEFAULTS, **overrides}
+    return merged
+
+
 MAX_ERROR_LOG_ENTRIES = 50
 
 

@@ -59,63 +59,6 @@ def mark_staleness_at_compaction(state: dict):
     state["stale_at_compaction"] = turns_stale > STALE_AT_COMPACTION_THRESHOLD
 
 
-SNAPSHOT_MAX_LINES = 10
-SNAPSHOT_MAX_BYTES = 2048
-SNAPSHOT_LINE_CAP = 120
-
-
-def build_file_snapshots(cwd: str, state: dict, max_bytes: int = SNAPSHOT_MAX_BYTES) -> str:
-    """Build a markdown string with first N lines of each working set file."""
-    artifacts = state.get("artifacts", {})
-    working = state.get("working_set", [])
-    if not working:
-        return ""
-
-    lines = ["# File Snapshots", "", "> First lines of working set files at compaction time.", ""]
-    total_bytes = 0
-
-    for aid in working:
-        art = artifacts.get(aid, {})
-        path = art.get("path", "?")
-        full = Path(cwd) / path if not Path(path).is_absolute() else Path(path)
-
-        header = f"## `{path}` ({art.get('kind', '?')})"
-        lines.append(header)
-        lines.append("")
-
-        if not full.exists():
-            lines.append("_File not found on disk._")
-            lines.append("")
-            continue
-
-        try:
-            file_lines = full.read_text(errors="replace").split("\n")[:SNAPSHOT_MAX_LINES]
-            snippet = []
-            for fl in file_lines:
-                if len(fl) > SNAPSHOT_LINE_CAP:
-                    fl = fl[:SNAPSHOT_LINE_CAP] + "..."
-                snippet.append(fl)
-            block = "\n".join(snippet)
-
-            # Check size cap
-            block_bytes = len(block.encode())
-            if total_bytes + block_bytes > max_bytes:
-                lines.append("_Skipped: snapshot size limit reached._")
-                lines.append("")
-                break
-
-            total_bytes += block_bytes
-            lines.append("```")
-            lines.append(block)
-            lines.append("```")
-            lines.append("")
-        except Exception:
-            lines.append("_Could not read file._")
-            lines.append("")
-
-    return "\n".join(lines)
-
-
 def build_reload_snippet(state: dict, ws: Path | None = None) -> str:
     """Build a minimal markdown snippet the agent can read after compaction."""
     wk = state.get("workspace", {})
@@ -151,11 +94,11 @@ def build_reload_snippet(state: dict, ws: Path | None = None) -> str:
     artifacts = state.get("artifacts", {})
     working = state.get("working_set", [])
     if working:
-        lines.append("| ID | Kind | Path |")
-        lines.append("|----|------|------|")
+        lines.append("| Kind | Path |")
+        lines.append("|------|------|")
         for aid in working:
             art = artifacts.get(aid, {})
-            lines.append(f"| {aid} | {art.get('kind', '?')} | {art.get('path', '?')} |")
+            lines.append(f"| {art.get('kind', '?')} | {art.get('path', '?')} |")
     else:
         lines.append("_Empty._")
 
@@ -172,53 +115,29 @@ def build_reload_snippet(state: dict, ws: Path | None = None) -> str:
         for entry in recently_read:
             lines.append(f"- `{entry.get('path', '?')}`")
 
-    # Git context
+    # Git context (branch only — experiment showed dirty artifacts list unused)
     git_ctx = state.get("git")
     if git_ctx:
         lines += ["", "## Git Context", ""]
         lines.append(f"- **Branch:** `{git_ctx.get('branch', '?')}`")
-        dirty = git_ctx.get("dirty_artifacts", [])
-        if dirty:
-            lines.append(f"- **Uncommitted working-set files:** {', '.join(f'`{p}`' for p in dirty)}")
-        else:
-            lines.append("- All working-set files are committed.")
-
-    # Reference file snapshots if workspace is available
-    if ws is not None and (ws / "derived" / "file_snapshots.md").exists():
-        lines += [
-            "",
-            "## File Snapshots",
-            "",
-            "See `.agent-workspace/derived/file_snapshots.md` for first lines of working set files.",
-        ]
 
     lines += [
         "",
         "## After Resuming",
         "",
         "1. Read `.agent-workspace/TASKLOG.md` for what happened recently",
-        "2. Read `.agent-workspace/derived/file_snapshots.md` for code context (if it exists)",
-        "3. Run `/relay sync` to verify and update objective, next_actions, and open_questions",
-        "4. Read `.agent-workspace/STATE.json` only if you need full artifact details",
+        "2. Run `/relay sync` to verify and update objective, next_actions, and open_questions",
     ]
 
     # Add staleness info
-    current_turn = state.get("turn_count", 0)
-    semantic_turn = state.get("semantic_turn", 0)
-    turns_stale = max(0, current_turn - semantic_turn)
+    turns_stale = max(0, state.get("turn_count", 0) - state.get("semantic_turn", 0))
     stale_at_compaction = state.get("stale_at_compaction", False)
-    if stale_at_compaction:
+    if stale_at_compaction or turns_stale > 5:
         lines += [
             "",
             f"**STATE WAS STALE AT COMPACTION ({turns_stale} turns).** "
             "The fields above may NOT reflect reality.",
             "Run `/relay sync` immediately to update workspace state.",
-        ]
-    elif turns_stale > 5:
-        lines += [
-            "",
-            f"**WARNING: Workspace state was {turns_stale} turns stale at compaction time.**",
-            "The fields above likely do NOT reflect reality. Run `/relay sync` immediately.",
         ]
     else:
         lines += [
@@ -270,11 +189,6 @@ def main():
 
         # Bump compaction count
         state["compaction_count"] = state.get("compaction_count", 0) + 1
-
-        # Write file snapshots
-        snapshots = build_file_snapshots(cwd, state)
-        if snapshots:
-            (ws / "derived" / "file_snapshots.md").write_text(snapshots)
 
         # Mark staleness BEFORE building reload snippet so RELOAD.md
         # reflects the current compaction's staleness, not the previous one.

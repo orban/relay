@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from init_workspace import ensure_workspace, load_state, read_hook_stdin, hash_workspace
+from init_workspace import ensure_workspace, load_state, read_hook_stdin, hash_workspace, get_config
 
 try:
     from entire_bridge import detect_entire, write_relay_context
@@ -55,19 +55,20 @@ def rebuild_index(ws: Path, state: dict):
     (ws / "INDEX.md").write_text("\n".join(lines))
 
 
-STALENESS_MILD = 6    # turns before mild nudge
-STALENESS_LOUD = 16   # turns before strong warning
-SYNC_REMINDER_INTERVAL = 8  # emit hookSpecificOutput every N turns of staleness
+STALENESS_MILD = 6    # kept for test imports
+STALENESS_LOUD = 16   # kept for test imports
 
 
 def build_sync_reminder(state: dict) -> str | None:
     """Return a sync reminder string if staleness hits an interval boundary, else None."""
+    cfg = get_config(state)
+    interval = cfg["sync_reminder_interval"]
     current_turn = state.get("turn_count", 0)
     semantic_turn = state.get("semantic_turn", 0)
     turns_stale = max(0, current_turn - semantic_turn)
-    if turns_stale < SYNC_REMINDER_INTERVAL:
+    if turns_stale < interval:
         return None
-    if turns_stale % SYNC_REMINDER_INTERVAL != 0:
+    if turns_stale % interval != 0:
         return None
     return (
         f"Relay: workspace state is {turns_stale} turns stale. "
@@ -76,8 +77,6 @@ def build_sync_reminder(state: dict) -> str | None:
 
 
 DEFAULT_COMPACTION_TURN = 80
-COMPACTION_WARN_BUFFER = 15
-COMPACTION_URGENT_BUFFER = 5
 MAX_COMPACTION_HISTORY = 10
 
 
@@ -99,18 +98,26 @@ def predict_next_compaction(history: list[int]) -> int:
 
 
 def compaction_warning(state: dict) -> str | None:
-    """Return a compaction warning if approaching predicted compaction, else None."""
+    """Return a compaction warning if approaching predicted compaction, else None.
+
+    Suppressed when state was recently synced (staleness <= compaction_fresh_threshold).
+    """
+    cfg = get_config(state)
+    turns_stale = max(0, state.get("turn_count", 0) - state.get("semantic_turn", 0))
+    if turns_stale <= cfg["compaction_fresh_threshold"]:
+        return None
+
     history = state.get("compaction_history", [])
     predicted = predict_next_compaction(history)
     current = state.get("turn_count", 0)
     remaining = predicted - current
 
-    if remaining <= COMPACTION_URGENT_BUFFER:
+    if remaining <= cfg["compaction_urgent_buffer"]:
         return (
             f"Relay: compaction imminent (~{max(0, remaining)} turns). "
             "Run /relay sync NOW to preserve workspace state."
         )
-    if remaining <= COMPACTION_WARN_BUFFER:
+    if remaining <= cfg["compaction_warn_buffer"]:
         return (
             f"Relay: compaction approaching (~{remaining} turns). "
             "Consider running /relay sync to update workspace state."
@@ -442,7 +449,6 @@ def apply_markers(state: dict, markers: dict) -> bool:
 
 
 SUGGESTION_TTL_TURNS = 3
-EXTRACTION_INTERVAL = 5
 
 
 def check_pending_suggestions(ws: Path, state: dict) -> str | None:
@@ -514,7 +520,8 @@ def spawn_extraction(ws: Path, state: dict, hook_data: dict):
     current_turn = state.get("turn_count", 0)
     last_extraction = state.get("last_extraction_turn", 0)
 
-    if current_turn - last_extraction < EXTRACTION_INTERVAL:
+    cfg = get_config(state)
+    if current_turn - last_extraction < cfg["extraction_interval"]:
         return
 
     message = hook_data.get("last_assistant_message", "")
