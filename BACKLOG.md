@@ -103,6 +103,22 @@
 - [x] **Nudge marker tip** — SessionStart hook always injects marker syntax reference (~50 tokens) so the agent knows the `<!-- relay:* -->` syntax.
 - [x] **`/relay accept` command** — Applies pending suggestions from async extraction with `[auto]` prefix. Checks TTL, updates staleness.
 
+### Auto-apply
+
+- [x] **Auto-apply suggestions** — `check_pending_suggestions()` now applies suggestions directly instead of gating on `/relay accept`. Type guards for malformed LLM output. Markers take priority over suggestions on the same turn. `/relay accept` deprecated. 151 tests.
+
 ### Tests
 
 - [x] **Test suite expansion** — 146 tests (up from 116). 30 new tests covering marker parsing, application, suggestion TTL, extraction spawning, and nudge tip injection.
+
+---
+
+## Ideas from Cortex TMS (2026-03-01)
+
+> Inspired by https://github.com/cortex-tms/cortex-tms. Different tool (doc governance CLI), but a few patterns worth adapting.
+
+- [ ] **Configurable thresholds** — Move `SUGGESTION_TTL_TURNS`, `EXTRACTION_INTERVAL`, `STALE_SESSION_THRESHOLD`, working set cap, etc. into a `config` key in STATE.json or a `.relayrc` file. Let users tune without editing plugin source.
+- [ ] **HOT/WARM/COLD artifact tiering** — Auto-tier artifacts by recency/access frequency instead of a flat capped list. HOT = always in EXEC_PACKET, WARM = in INDEX but loaded on demand, COLD = tracked but not surfaced. Smarter working set without raising the cap.
+- [ ] **Pre-commit staleness check** — Install an optional git pre-commit hook that warns when `semantic_turn` is far behind `turn_count`. "Relay state is 15 turns stale — run /relay sync before committing?"
+- [ ] **Strict staleness blocking** — Extend the Stop hook's `decision: "block"` pattern (currently compaction-only) to trigger on extreme staleness. Force a sync when the agent has drifted too far.
+- [ ] **Dry-run for /relay sync** — Show what *would* change without writing STATE.json. Useful when the user wants to preview the diff before committing to new semantic state.
